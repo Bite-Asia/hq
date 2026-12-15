@@ -14,7 +14,7 @@ export const LISTS = [
   },
   {
     "key": "newly_opened",
-    "label": "Newly opened"
+    "label": "Newly Opened"
   },
   {
     "key": "sweet",

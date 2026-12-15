@@ -1,9 +1,9 @@
 // Bite HQ, the operations pages: Pulse, People, Health and Inbox.
 //
 // These pages only read and decide. What they may see is settled by the
-// database (hq_pulse, hq_people, hq_inbox, admin_errors: admins only)
-// and by the hq-signals function, which holds the Sentry and PostHog
-// keys so this public page never does.
+// database (hq_pulse, hq_people, hq_inbox, admin_errors,
+// hq_search_misses: admins only) and by the hq-signals function, which
+// holds the Sentry and PostHog keys so this public page never does.
 //
 // People shows counts and dates per member. Never which places, never
 // what anyone wrote.
@@ -109,6 +109,11 @@ export function initOps({ el, $, api, toast, explain, plural, setTab }) {
   let bugs;
   let signals;
   let check; // the daily bug check: its switch, its last run, its proposals
+  // Searches that found nothing: undefined = not asked yet, null = the
+  // database does not have the function yet, false = it could not be read.
+  let misses;
+  let missDays = 30;
+  let allMisses = false;
   let filter = 'all';
   let openPerson = null;
   let openBug = null;
@@ -575,6 +580,70 @@ export function initOps({ el, $, api, toast, explain, plural, setTab }) {
     ]);
   }
 
+  // Place searches that found nothing (migration 077). The words and the
+  // screen only: the database keeps no record of who typed them.
+  const MISS_SCREENS = { log: 'Log a Visit', save: 'Save a Place', guide: 'Guide', poll: 'Poll', search: 'Search' };
+  const MISS_DAYS = [[7, '7 Days'], [30, '30 Days'], [90, '90 Days']];
+  const MISS_SHOWN = 15;
+
+  async function pickMissDays(n) {
+    if (n === missDays) return;
+    missDays = n;
+    allMisses = false;
+    misses = undefined;
+    renderHealth();
+    const got = await api.searchMisses(n).catch(() => false);
+    // A slower answer for a choice since changed is dropped.
+    if (missDays !== n) return;
+    misses = got;
+    renderHealth();
+  }
+
+  function missesCard() {
+    const title = el('h2', { text: 'Search Misses' });
+    if (misses === null) {
+      return el('section', { class: 'card' }, [title, el('p', { class: 'quiet', text: 'Run migration 077 to see this.' })]);
+    }
+    const rows = Array.isArray(misses) ? misses : [];
+    const shown = allMisses ? rows : rows.slice(0, MISS_SHOWN);
+    const where = (screens) =>
+      String(screens ?? '').split(',').map((s) => s.trim()).filter(Boolean).map((s) => MISS_SCREENS[s] ?? s).join(', ');
+    return el('section', { class: 'card' }, [
+      el('div', { class: 'check-top' }, [
+        el('div', {}, [
+          title,
+          el('p', { class: 'quiet small', text: 'Place searches that found nothing, most frequent first. The words only, never who typed them.' }),
+        ]),
+        el('div', { class: 'seg' }, MISS_DAYS.map(([n, label]) =>
+          el('button', { class: missDays === n ? 'on' : null, type: 'button', text: label, on: { click: () => pickMissDays(n) } }))),
+      ]),
+      misses === undefined
+        ? loading()
+        : misses === false
+          ? el('p', { class: 'quiet', text: 'The search misses could not be read.' })
+          : rows.length
+            ? el('div', { class: 'table-wrap' }, [
+                el('table', { class: 'people misses' }, [
+                  el('thead', {}, [el('tr', {}, ['Words Typed', 'Where', 'Times', 'Last Seen'].map((h, i) => el('th', { class: i === 2 ? 'n' : null, text: h })))]),
+                  el('tbody', {}, shown.map((m) =>
+                    el('tr', {}, [
+                      el('td', { text: m.query }),
+                      el('td', { text: where(m.screens) }),
+                      el('td', { class: 'n', text: num(m.times) }),
+                      el('td', { text: ago(m.last_seen) }),
+                    ]))),
+                ]),
+              ])
+            : el('p', { class: 'empty', text: `No search came back empty in the last ${missDays} days.` }),
+      rows.length > MISS_SHOWN
+        ? el('button', {
+            class: 'link small', type: 'button', text: allMisses ? 'Show Fewer' : `Show All ${rows.length}`,
+            on: { click: () => { allMisses = !allMisses; renderHealth(); } },
+          })
+        : null,
+    ]);
+  }
+
   function renderHealth() {
     const view = $('view-health');
     if (bugs === undefined) return view.replaceChildren(loading());
@@ -620,7 +689,7 @@ export function initOps({ el, $, api, toast, explain, plural, setTab }) {
             ]),
     ]);
 
-    view.replaceChildren(checkCard(), bugsCard, el('div', { class: 'ops-two even' }, [sentryCard(true), updateCard]));
+    view.replaceChildren(checkCard(), bugsCard, el('div', { class: 'ops-two even' }, [sentryCard(true), updateCard]), missesCard());
   }
 
   // ───────────────────────── Inbox ─────────────────────────
@@ -697,7 +766,15 @@ export function initOps({ el, $, api, toast, explain, plural, setTab }) {
   }
 
   async function refresh() {
-    [pulse, people, inbox, bugs, check] = await Promise.all([api.pulse(), api.people(), api.inbox(), api.bugs(), api.bugCheck()]);
+    // The search misses answer for themselves: if they fail, the rest of
+    // the page still loads.
+    const days = missDays;
+    let got;
+    [pulse, people, inbox, bugs, check, got] = await Promise.all([
+      api.pulse(), api.people(), api.inbox(), api.bugs(), api.bugCheck(),
+      Promise.resolve().then(() => api.searchMisses(days)).catch(() => false),
+    ]);
+    if (missDays === days) misses = got;
     renderTiles();
     renderAll();
     // Sentry and PostHog answer more slowly: fill them in when they do.

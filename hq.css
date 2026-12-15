@@ -413,6 +413,9 @@ table.people th { text-align: left; font-size: 11.5px; font-weight: 800; color: 
 table.people td { padding: 11px 8px; border-top: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
 table.people .n { text-align: right; font-variant-numeric: tabular-nums; }
 table.people td.n { font-weight: 700; }
+/* Search misses: a short table of four columns. The words may be long. */
+table.people.misses { min-width: 520px; }
+table.misses td:first-child { white-space: normal; overflow-wrap: anywhere; font-weight: 800; }
 tr.person { cursor: pointer; transition: background-color 0.15s; }
 tr.person:hover, tr.person.open { background: var(--paper); }
 tr.person td:first-child { white-space: normal; }

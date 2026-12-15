@@ -285,6 +285,14 @@ function liveApi() {
       const { data, error } = await db.rpc('hq_bug_check');
       return error ? null : data ?? null;
     },
+    // Place searches that found nothing (migration 077): null until the
+    // database has the function, false when it could not be read.
+    async searchMisses(days = 30) {
+      const { data, error } = await db.rpc('hq_search_misses', { p_days: days });
+      if (!error) return data ?? [];
+      const missing = error.code === 'PGRST202' || error.code === '42883' || /could not find the function/i.test(error.message ?? '');
+      return missing ? null : false;
+    },
     async bugCheckSet(mode) {
       must(await db.rpc('hq_bug_check_set', { p_mode: mode }));
     },
@@ -406,6 +414,13 @@ function demoApi() {
       cause: null, fix: null, fix_kind: 'app', risk: null, status: 'published', decided_at: ago(3.9),
       result: 'Videos are now shrunk at the picker. Published 15 Nov.', updated_at: ago(3.5) },
   ];
+  // Searches that found nothing: the words, the screens, how many times,
+  // and how many days ago the last one was.
+  const missRows = [
+    ['charcol and smoke', 'log, save', 9, 0.2], ['uncle tan chiken rice', 'log', 6, 1], ['the daily loaf tiong bahru', 'guide, log', 4, 3],
+    ['nonnas table', 'save', 3, 5], ['seoul night gril', 'log, poll', 3, 12], ['slow drip cofee', 'save', 2, 19],
+    ['(link) https://maps.app.goo.gl/demo', 'log', 2, 26], ['laksa near me', 'search', 1, 44], ['omakase under 100', 'poll', 1, 71],
+  ].map(([query, screens, times, days]) => ({ query, screens, times, days }));
   let reportRows = [
     { id: 'report-1', target_type: 'comment', target_id: 'c1', target_user_id: 'member-8', reason: 'spam', details: null, status: 'open', created_at: ago(0.4), reporter: 'Mei Ling', target_name: 'Daniel', target_username: 'daniel', preview: 'Cheap followers, link in my profile!!', against_user: 2 },
     { id: 'report-2', target_type: 'post', target_id: 'p1', target_user_id: 'member-6', reason: 'false_info', details: 'This place closed last year.', status: 'open', created_at: ago(2), reporter: 'Arjun', target_name: 'Wei Jie', target_username: 'weijie', preview: 'Best prata in town, open till 3am.', against_user: 1 },
@@ -475,6 +490,10 @@ function demoApi() {
     },
     async bugCheck() {
       return { mode: checkMode, last_run: ago(0.1), last_note: '1 new bug. 1 older one is still open.', reports: checkRows.map((r) => ({ ...r })) };
+    },
+    async searchMisses(days = 30) {
+      await pause();
+      return missRows.filter((m) => m.days <= days).map(({ days: d, ...m }) => ({ ...m, last_seen: ago(d) }));
     },
     async bugCheckSet(mode) {
       await pause();
