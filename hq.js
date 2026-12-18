@@ -1290,10 +1290,20 @@ function suggestedCard() {
         const rows = waiting.filter((s) => s.list === list.key);
         if (!rows.length) return [];
         const has = rowsOf(list.key).filter((r) => r.pending !== 'remove').length;
-        return [
-          el('h3', { class: 'sub', text: `${list.label} · ${plural(has, 'place')}` }),
-          el('div', { class: 'bugs' }, rows.map((s) => suggestionRow(s, list))),
-        ];
+        // Each list's suggestions sit under a band in that list's own
+        // colours, the ones its card wears below, so it is plain at a
+        // glance which list a place is for (Arnold, 2026-12-18: "i
+        // couldnt tell which restaurants were from which category").
+        const page = PAGES[list.key];
+        const head = el('div', { class: 'suggest-head' }, [
+          el('h3', { text: list.label }),
+          el('p', { text: `${rows.length} suggested · ${has} on the list now` }),
+        ]);
+        if (page) {
+          head.style.background = page.plate;
+          head.style.color = page.on;
+        }
+        return [head, el('div', { class: 'bugs' }, rows.map((s) => suggestionRow(s, list)))];
       }),
       !waiting.length && !off ? el('p', { class: 'quiet small foot', text: nothing }) : null,
       skippedLink ? el('p', { class: 'foot' }, [skippedLink]) : null,

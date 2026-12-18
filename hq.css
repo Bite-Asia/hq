@@ -230,7 +230,10 @@ a:hover { text-decoration: underline; }
 /* ── suggested this month: the rows and switch are the Bug Check's ── */
 .suggest { display: grid; gap: 6px; justify-items: start; margin-bottom: 18px; }
 .suggest .card { width: 100%; }
-.suggest .sub { margin: 18px 0 0; }
+.suggest-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; margin-top: 22px; padding: 12px 16px; border-radius: 14px; background: var(--band); color: var(--ink); }
+.suggest-head h3 { font-size: 20px; letter-spacing: -0.5px; }
+.suggest-head p { font-size: 13px; opacity: 0.85; }
+.suggest-head + .bugs { padding: 0 4px; }
 .suggest .bugs { margin-top: 0; }
 .suggest-why { font-size: 14.5px; margin-top: 4px; overflow-wrap: anywhere; }
 
