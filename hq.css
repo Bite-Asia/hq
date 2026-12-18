@@ -250,6 +250,8 @@ a:hover { text-decoration: underline; }
 .suggest-head + .bugs { padding: 0 4px; }
 .suggest .bugs { margin-top: 0; }
 .suggest-why { font-size: 14.5px; margin-top: 4px; overflow-wrap: anywhere; }
+/* The words members will read under the place, set apart from the reason it was picked. */
+.suggest-words { font-size: 13.5px; color: var(--ink2); margin-top: 6px; padding-left: 10px; border-left: 3px solid var(--lime); overflow-wrap: anywhere; }
 /* What a suggested place will be saved as: its cuisine, style and venue. */
 .suggest-tags { font-size: 13px; font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
 

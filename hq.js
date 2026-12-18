@@ -489,7 +489,7 @@ function demoApi() {
     ['newly_opened', 'add', 'Second Helping', 'Joo Chiat', 'Restaurant', null, googlePlace(32, 'Second Helping', 'Joo Chiat Demo Road', 'Restaurant', 4.7, 96, 2),
       'Opened three weeks ago in a Joo Chiat shophouse. A short menu of home-style plates, and early reviews agree on the claypot rice.',
       ['https://www.example.com/new-openings', 'https://eats.example.com/second-helping-first-look'],
-      { cuisine: 'Local', subcuisine: 'Zi Char', venue_type: 'Casual' }],
+      { cuisine: 'Local', subcuisine: 'Zi Char', venue_type: 'Casual', words: 'Home-style plates in a Joo Chiat shophouse, with a short menu. The claypot rice is the dish early reviews single out.' }],
     ['top25', 'add', '美味肉脞面 MEI WEI MINCED PORK NOODLE', 'Bedok', 'Restaurant', null, googlePlace(36, '美味肉脞面 MEI WEI MINCED PORK NOODLE', 'Bedok Demo Road', 'Restaurant', 3.8, 120, 1),
       'Mei Wei Minced Pork Noodle. A hawker stall two guides single out for its dry minced pork noodles. Google: 3.8 from 120 reviews.',
       ['https://www.example.com/guides/hawker-noodles', 'https://food.example.com/reviews/mei-wei'],
@@ -1427,8 +1427,20 @@ function addSuggested(s, list) {
     if (!id) throw new Error('The place could not be saved.');
     const already = isOn(list.key, id);
     if (!already) await api.setPick(list.key, id, true);
+    // The words the monthly task wrote for the app (migration 081) go on
+    // the pick with it, unless the place is already on the list with
+    // words of its own. On a draft they are hidden with the draft, and
+    // they can be changed under the place before Publish.
+    const words = String(s.words ?? '').trim();
+    let wordsLost = false;
+    if (words && !pickOf(list.key, id)?.note) {
+      await api.setPickWords(list.key, id, words).catch(() => {
+        wordsLost = true;
+      });
+    }
     await api.decideSuggestion(s.id, 'added');
     said = already ? `Already on ${list.label}` : `Added to ${list.label} as a draft`;
+    if (wordsLost) said += '. Its words were not saved: type them under the place';
   }).then(() => {
     if (said) toast(said);
   });
@@ -1471,6 +1483,7 @@ function suggestionRow(s, list) {
         saveAs && saveAs !== googleName ? el('span', { class: 'quiet small', text: `On Google: ${googleName}` }) : null,
         tagLine ? el('span', { class: 'suggest-tags', text: `Tags: ${tagLine}` }) : null,
         s.why ? el('p', { class: 'suggest-why', text: String(s.why) }) : null,
+        !remove && s.words ? el('p', { class: 'suggest-words', text: `In the app: ${String(s.words)}` }) : null,
         links.length ? el('div', { class: 'result-links' }, links) : null,
       ]),
       el('div', { class: 'bug-acts' }, s.status === 'skipped'
