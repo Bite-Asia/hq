@@ -29,6 +29,11 @@ made-up places and saves nothing.
   calls it, its Google rating, and whether it has closed. Click a name
   or a photo for the close-up: six photos, a link to Google Maps, and
   what people on Bite have done there.
+- **Suggested This Month.** Once a month a scheduled job hand-picks
+  places for each list, with the reason and where it was read. They
+  show above the lists. Add as Draft puts one on its list as a draft,
+  Skip leaves it out, and nothing goes live until Publish. The switch
+  on the card turns the monthly round on or off.
 - **What Bite is saying.** Most visited, top rated, most saved and
   rising places, from everyone on Bite. Totals only, never who.
 
@@ -80,7 +85,8 @@ the app. The generator refuses to write any other kind.
 
 ## The other half
 
-- Database: migrations 055, 056, 065, 066 and 067 in the `bite` repo.
+- Database: migrations 055, 056, 065, 066, 067 and 078 (the monthly
+  suggestions) in the `bite` repo.
   Every function the site calls checks the caller is an admin.
 - Place search: the `hq-places` Edge Function in the `bite` repo. It
   holds the Google key as a server secret (`GOOGLE_PLACES_KEY`), so the

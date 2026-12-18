@@ -252,6 +252,21 @@ function liveApi() {
     async publish() {
       return must(await db.rpc('publish_editor_picks'));
     },
+    // The monthly list refresh (migration 078): places hand-picked for
+    // each list, waiting for a yes or a no. null until the database has
+    // the function, false when it could not be read.
+    async listSuggestions() {
+      const { data, error } = await db.rpc('hq_list_suggestions');
+      if (!error) return data ?? false;
+      const missing = error.code === 'PGRST202' || error.code === '42883' || /could not find the function/i.test(error.message ?? '');
+      return missing ? null : false;
+    },
+    async decideSuggestion(id, decision) {
+      must(await db.rpc('hq_list_suggestion_decide', { p_id: id, p_decision: decision }));
+    },
+    async setListRefresh(mode) {
+      must(await db.rpc('hq_list_refresh_set', { p_mode: mode }));
+    },
     // The operations pages (migration 072). The four that read answer
     // null when the database does not have them yet.
     async pulse() {
@@ -421,6 +436,42 @@ function demoApi() {
     ['nonnas table', 'save', 3, 5], ['seoul night gril', 'log, poll', 3, 12], ['slow drip cofee', 'save', 2, 19],
     ['(link) https://maps.app.goo.gl/demo', 'log', 2, 26], ['laksa near me', 'search', 1, 44], ['omakase under 100', 'poll', 1, 71],
   ].map(([query, screens, times, days]) => ({ query, screens, times, days }));
+  // The monthly list refresh: places picked for each list, with the reason
+  // and where it was read. A place Bite does not have yet carries Google's
+  // facts, in the shape the search gives them.
+  let refreshMode = 'monthly';
+  const thisRound = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+  const googlePlace = (n, name, street, kind, rating, count, price) => ({
+    place_id: `g-${n}`, name, address: `${n} ${street}, Singapore`, lat: 1.3, lng: 103.8, maps_url: 'https://www.google.com/maps',
+    photo_ref: null, price_level: price, kind, rating, rating_count: count, status: 'OPERATIONAL',
+  });
+  const suggestRows = [
+    ['top25', 'add', 'Ember & Oak', 'Tanjong Pagar', 'Barbecue Restaurant', null, googlePlace(31, 'Ember & Oak', 'Demo Street, Tanjong Pagar', 'Barbecue Restaurant', 4.6, 1840, 3),
+      'Wood-fired cooking that three guides singled out this quarter. Bookings are full two weeks ahead, and the lunch set keeps it within reach.',
+      ['https://www.example.com/guides/best-new-grills', 'https://food.example.com/reviews/ember-and-oak']],
+    ['top25', 'add', 'Wok Hei Brothers', 'Geylang', 'Chinese Restaurant', 12, googlePlace(12, 'Wok Hei Brothers', 'Demo Street, Geylang', 'Chinese Restaurant', 4.4, 3120, 1),
+      'Already on Bite, with 26 visits and seven of them in the last two weeks. It is the most visited place that is on no list.',
+      ['https://example.com/supper-spots']],
+    ['top25', 'remove', 'Omakase Ito', 'Orchard', 'Japanese Restaurant', 6, null,
+      'Google now marks it as closed for good, and nobody on Bite has logged a visit since October.',
+      ['https://news.example.com/omakase-ito-closes']],
+    ['newly_opened', 'add', 'Second Helping', 'Joo Chiat', 'Restaurant', null, googlePlace(32, 'Second Helping', 'Joo Chiat Demo Road', 'Restaurant', 4.7, 96, 2),
+      'Opened three weeks ago in a Joo Chiat shophouse. A short menu of home-style plates, and early reviews agree on the claypot rice.',
+      ['https://www.example.com/new-openings', 'https://eats.example.com/second-helping-first-look']],
+    ['sweet', 'add', 'Pandan Cloud Bakery', 'Tiong Bahru', 'Bakery', null, googlePlace(33, 'Pandan Cloud Bakery', 'Tiong Bahru Demo Road', 'Bakery', 4.5, 410, 1),
+      'Pandan chiffon and kaya buns baked through the day, with a queue before nine most mornings. Sweet Tooth is the thinnest list, with one live place.',
+      ['https://bakes.example.com/pandan-cloud']],
+    ['brews', 'add', 'Steam Room Coffee', 'Katong', 'Coffee Shop', null, googlePlace(34, 'Steam Room Coffee', 'Demo Street, Katong', 'Coffee Shop', 4.8, 265, 2),
+      'Roasts its own beans and pours a strong matcha as well, so it suits this list on both counts. Open from 7am.',
+      ['https://www.example.com/coffee/steam-room', 'https://guides.example.com/best-matcha']],
+    ['brews', 'add', 'Kettle & Whisk', 'Bugis', 'Tea House', null, googlePlace(35, 'Kettle & Whisk', 'Demo Street, Bugis', 'Tea House', 4.3, 188, 2),
+      'A matcha bar with a good whisked-to-order menu. The room is small and the queue is long at weekends.',
+      ['https://example.com/matcha-bars']],
+  ].map(([list, action, name, area, kind, have, place, why, sources], i) => ({
+    id: `pick-${i + 1}`, created_at: ago(3), round: thisRound, list, action, name, area, kind, why, sources,
+    restaurant_id: have ? `demo-${have}` : null, place,
+    status: name === 'Kettle & Whisk' ? 'skipped' : 'waiting', decided_at: name === 'Kettle & Whisk' ? ago(1) : null,
+  }));
   let reportRows = [
     { id: 'report-1', target_type: 'comment', target_id: 'c1', target_user_id: 'member-8', reason: 'spam', details: null, status: 'open', created_at: ago(0.4), reporter: 'Mei Ling', target_name: 'Daniel', target_username: 'daniel', preview: 'Cheap followers, link in my profile!!', against_user: 2 },
     { id: 'report-2', target_type: 'post', target_id: 'p1', target_user_id: 'member-6', reason: 'false_info', details: 'This place closed last year.', status: 'open', created_at: ago(2), reporter: 'Arjun', target_name: 'Wei Jie', target_username: 'weijie', preview: 'Best prata in town, open till 3am.', against_user: 1 },
@@ -650,6 +701,24 @@ function demoApi() {
       for (const p of picks) if (p.pending === 'add') Object.assign(p, { live: true, pending: null, published_at: new Date().toISOString() });
       return n;
     },
+    async listSuggestions() {
+      await pause();
+      // Waiting ones first, as the real function answers.
+      return {
+        mode: refreshMode, last_run: ago(3), last_note: '7 places picked across the four lists.',
+        suggestions: suggestRows.map((s) => ({ ...s })).sort((a, b) => (b.status === 'waiting') - (a.status === 'waiting')),
+      };
+    },
+    async decideSuggestion(id, decision) {
+      await pause();
+      const s = suggestRows.find((x) => x.id === id);
+      if (!s || s.status === 'closed') throw new Error('That suggestion is closed.');
+      Object.assign(s, { status: decision, decided_at: decision === 'waiting' ? null : new Date().toISOString() });
+    },
+    async setListRefresh(mode) {
+      await pause();
+      refreshMode = mode;
+    },
   };
 }
 
@@ -677,6 +746,8 @@ let checkFailed = ''; // why the last check did not finish
 let guides = null; // Bite's guides; null = not available yet
 let draft = null; // the guide open in the editor
 let log = null; // the change history; null = not available yet
+let suggest; // the month's suggestions; undefined = not read yet, null = needs migration 078, false = could not be read
+let showSkipped = false; // the skipped suggestions are opened up
 const thumbs = new Map(); // small photos by Google place id, for rows and previews
 const THUMBS_KEY = 'bite-hq-thumbs';
 const THUMBS_FOR = 6 * 3600 * 1000; // Google's picture links do not last; six hours is safe
@@ -749,12 +820,17 @@ const isOn = (list, id) => {
 const listsOf = (id) => LISTS.filter((l) => isOn(l.key, id)).map((l) => l.label);
 
 async function refresh() {
-  [picks, status, stats, totals, statuses, guides, log] = await Promise.all([
+  let got;
+  [picks, status, stats, totals, statuses, guides, log, got] = await Promise.all([
     api.picks(), api.status(), api.stats(), api.totals(), api.statuses(), api.guides(), api.log(),
+    // The suggestions are an extra: if they cannot be read, the lists still load.
+    Promise.resolve().then(() => api.listSuggestions()).catch(() => false),
   ]);
+  suggest = got === null ? null : got && typeof got === 'object' && !Array.isArray(got) ? got : false;
   statsById = new Map((stats ?? []).map((s) => [s.id, s]));
   statusById = new Map((statuses ?? []).map((s) => [s.restaurant_id, s]));
   renderTotals();
+  renderSuggested();
   renderLists();
   renderClosed();
   renderStatus();
@@ -1065,6 +1141,178 @@ function renderResults() {
     kids.push(el('p', { class: 'empty', text: 'Not on Bite yet. Press Enter to search all of Singapore.' }));
   }
   box.replaceChildren(...kids);
+}
+
+// ───────────────────────── suggested this month ─────────────────────────
+// Once a month a scheduled job hand-picks places for each list and
+// writes them to the database (migration 078). Here each one is added as
+// a draft or skipped. Adding makes the same two calls as the search
+// panel, so nothing a suggestion does reaches the app without Publish.
+
+const REFRESH_MODES = [['monthly', 'Every Month'], ['off', 'Off']];
+
+// A link to where a suggestion was read, shown as the site's name. Only
+// web addresses: anything else is dropped.
+function sourceLink(url) {
+  let u;
+  try {
+    u = new URL(String(url));
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+  return el('a', { href: u.href, target: '_blank', rel: 'noopener noreferrer', text: u.hostname.replace(/^www\./, '') });
+}
+
+// Puts a suggested place on its list as a draft, then marks the
+// suggestion done. A place Bite does not have yet is saved first.
+function addSuggested(s, list) {
+  let said = '';
+  return change(async () => {
+    let id = s.restaurant_id ?? null;
+    if (!id) {
+      if (!s.place?.place_id) throw new Error('This suggestion has no place to add.');
+      id = await api.saveGooglePlace(s.place);
+    }
+    if (!id) throw new Error('The place could not be saved.');
+    const already = isOn(list.key, id);
+    if (!already) await api.setPick(list.key, id, true);
+    await api.decideSuggestion(s.id, 'added');
+    said = already ? `Already on ${list.label}` : `Added to ${list.label} as a draft`;
+  }).then(() => {
+    if (said) toast(said);
+  });
+}
+
+// Marks a suggested place to leave its list, as Remove on its row does.
+function takeOffSuggested(s, list) {
+  const pick = s.restaurant_id ? pickOf(list.key, s.restaurant_id) : null;
+  return change(
+    async () => {
+      if (!s.restaurant_id) throw new Error('This suggestion does not say which place to take off.');
+      if (pick && pick.pending !== 'remove') await api.setPick(list.key, s.restaurant_id, false);
+      await api.decideSuggestion(s.id, 'removed');
+    },
+    !pick ? `No longer on ${list.label}` : pick.live ? `Leaves ${list.label} at the next publish` : `Draft removed from ${list.label}`,
+  );
+}
+
+function suggestionRow(s, list) {
+  const remove = s.action === 'remove';
+  // A skipped one sits apart from its list's heading, so it names the list itself.
+  const meta = [s.status === 'skipped' ? list.label : null, remove ? 'Suggested to come off' : null, s.area, s.kind].filter(Boolean).join(' · ');
+  const links = [
+    ...(Array.isArray(s.sources) ? s.sources : []).map(sourceLink).filter(Boolean).slice(0, 4),
+    mapsLink(s.place?.maps_url, 'Google Maps'),
+  ].filter(Boolean);
+  const button = (text, cls, onClick) => el('button', { class: `${cls} small-btn`, type: 'button', text, on: { click: onClick } });
+  const decide = (decision, done) => change(() => api.decideSuggestion(s.id, decision), done);
+  return el('div', { class: 'bug' }, [
+    el('div', { class: 'bug-top' }, [
+      el('div', {}, [
+        el('b', { text: String(s.name ?? s.place?.name ?? 'A place') }),
+        meta ? el('span', { class: 'quiet small', text: meta }) : null,
+        s.why ? el('p', { class: 'suggest-why', text: String(s.why) }) : null,
+        links.length ? el('div', { class: 'result-links' }, links) : null,
+      ]),
+      el('div', { class: 'bug-acts' }, s.status === 'skipped'
+        ? [button('Undo', 'plain', () => decide('waiting', 'Back to waiting'))]
+        : remove
+          ? [
+              button('Take Off', 'primary', () => takeOffSuggested(s, list)),
+              button('Keep', 'plain', () => decide('skipped', `Kept on ${list.label}`)),
+            ]
+          : [
+              button('Add as Draft', 'primary', () => addSuggested(s, list)),
+              button('Skip', 'plain', () => decide('skipped', 'Skipped')),
+            ]),
+    ]),
+  ]);
+}
+
+function suggestedCard() {
+  const quiet = (text) => el('p', { class: 'quiet small', text });
+  const title = () => el('h2', { text: 'Suggested This Month' });
+  if (suggest === undefined) return [];
+  if (suggest === null) return [el('section', { class: 'card' }, [title(), quiet('Run migration 078 to see suggestions.')])];
+  if (suggest === false) return [quiet('The suggestions could not be read.')];
+
+  const off = suggest.mode === 'off';
+  const listOf = (s) => LISTS.find((l) => l.key === s.list);
+  // Only suggestions for a list this page knows.
+  const all = (Array.isArray(suggest.suggestions) ? suggest.suggestions : []).filter((s) => s && s.id && listOf(s));
+  const waiting = all.filter((s) => s.status === 'waiting');
+  // Skipped this round: the newest month, or one that still has places waiting.
+  const rounds = new Set(waiting.map((s) => s.round));
+  rounds.add(all.reduce((newest, s) => (String(s.round ?? '') > newest ? String(s.round) : newest), ''));
+  const skipped = all.filter((s) => s.status === 'skipped' && rounds.has(s.round));
+
+  const next = new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1);
+  const nothing = `No suggestions waiting. Next round: 1 ${next.toLocaleDateString('en-SG', { month: 'long' })}.${suggest.last_note ? ` ${suggest.last_note}` : ''}`;
+  const skippedLink = skipped.length
+    ? el('button', {
+        class: 'link small',
+        type: 'button',
+        text: showSkipped ? 'Hide Skipped' : `Show Skipped (${skipped.length})`,
+        on: {
+          click: () => {
+            showSkipped = !showSkipped;
+            renderSuggested();
+          },
+        },
+      })
+    : null;
+  const open = showSkipped && skipped.length > 0;
+
+  // Nothing to decide and nothing opened: one quiet line, no card.
+  if (!waiting.length && !off && !open) return [quiet(nothing), skippedLink];
+
+  return [
+    el('section', { class: 'card' }, [
+      el('div', { class: 'check-top' }, [
+        el('div', {}, [
+          title(),
+          quiet(off ? 'List refresh is off.' : 'Hand-picked for each list. Adding makes a draft. Nothing goes live until you publish.'),
+        ]),
+        el('div', { class: 'seg' }, REFRESH_MODES.map(([k, label]) =>
+          el('button', {
+            class: (off ? 'off' : 'monthly') === k ? 'on' : null,
+            type: 'button',
+            text: label,
+            on: {
+              click: () => {
+                if ((off ? 'off' : 'monthly') !== k) change(() => api.setListRefresh(k), k === 'off' ? 'List refresh is off' : 'List refresh runs every month');
+              },
+            },
+          }))),
+      ]),
+      ...LISTS.flatMap((list) => {
+        const rows = waiting.filter((s) => s.list === list.key);
+        if (!rows.length) return [];
+        const has = rowsOf(list.key).filter((r) => r.pending !== 'remove').length;
+        return [
+          el('h3', { class: 'sub', text: `${list.label} · ${plural(has, 'place')}` }),
+          el('div', { class: 'bugs' }, rows.map((s) => suggestionRow(s, list))),
+        ];
+      }),
+      !waiting.length && !off ? el('p', { class: 'quiet small foot', text: nothing }) : null,
+      skippedLink ? el('p', { class: 'foot' }, [skippedLink]) : null,
+      open ? el('div', { class: 'bugs' }, skipped.map((s) => suggestionRow(s, listOf(s)))) : null,
+    ]),
+  ];
+}
+
+function renderSuggested() {
+  const box = $('suggested');
+  let kids;
+  try {
+    kids = suggestedCard().filter(Boolean);
+  } catch {
+    // A suggestion in a shape this page does not know must not take the lists down with it.
+    kids = [el('p', { class: 'quiet small', text: 'The suggestions could not be read.' })];
+  }
+  box.replaceChildren(...kids);
+  box.hidden = kids.length === 0;
 }
 
 // ───────────────────────── what Bite is saying ─────────────────────────

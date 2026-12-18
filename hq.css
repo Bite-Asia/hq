@@ -227,6 +227,13 @@ a:hover { text-decoration: underline; }
 .empty { color: var(--ink3); font-size: 13.5px; padding: 6px; }
 .check { margin-top: 12px; }
 
+/* ── suggested this month: the rows and switch are the Bug Check's ── */
+.suggest { display: grid; gap: 6px; justify-items: start; margin-bottom: 18px; }
+.suggest .card { width: 100%; }
+.suggest .sub { margin: 18px 0 0; }
+.suggest .bugs { margin-top: 0; }
+.suggest-why { font-size: 14.5px; margin-top: 4px; overflow-wrap: anywhere; }
+
 /* ── a listed place has closed ── */
 .closed { background: #F6DDD6; border-radius: var(--radius); padding: 16px 18px; display: grid; gap: 8px; border-left: 6px solid var(--danger); animation: rise 0.3s ease-out both; }
 .closed h3 { color: var(--danger); font-size: 16px; }
