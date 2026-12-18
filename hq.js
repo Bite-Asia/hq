@@ -70,6 +70,13 @@ function explain(error) {
   if (/set_editor_pick_order/.test(m) && /not find|does not exist|schema cache/i.test(m)) {
     return 'Ranking needs migration 065. Run it in Supabase, then try again.';
   }
+  if (/set_editor_pick_(words|photos)/.test(m) && /not find|does not exist|schema cache/i.test(m)) {
+    return 'Words and photos need migration 080. Run it in Supabase, then try again.';
+  }
+  if (/too long/i.test(m)) return 'Too long. Keep the words to 600 characters.';
+  if (/too many photos/i.test(m)) return 'A place can have up to 10 photos.';
+  if (/not a Bite photo/i.test(m)) return 'That photo is not one of Bite’s own, so it was not saved.';
+  if (/not on the list/i.test(m)) return 'That place is no longer on the list. Refresh the page.';
   if (/not allowed/i.test(m)) return 'This account is not allowed to do that.';
   if (/Failed to fetch|NetworkError|network/i.test(m)) return 'No connection. Check the internet and try again.';
   if (/Invalid login credentials/i.test(m)) return 'That email and password do not match.';
@@ -167,13 +174,13 @@ function liveApi() {
       return must(await db.rpc('editor_picks_status')) ?? {};
     },
     async picks() {
-      return must(
-        await db
-          .from('editor_picks')
-          .select(`list, restaurant_id, position, live, pending, published_at, created_at, restaurant:restaurants(${PLACE})`)
-          .order('position', { ascending: true })
-          .order('created_at', { ascending: true }),
-      );
+      const ask = (cols) =>
+        db.from('editor_picks').select(cols).order('position', { ascending: true }).order('created_at', { ascending: true });
+      const base = `list, restaurant_id, position, live, pending, published_at, created_at, note, restaurant:restaurants(${PLACE})`;
+      // photos is new in migration 080. Before it is run the same
+      // question is asked without it, so the page still opens.
+      const first = await ask(`${base}, photos`);
+      return first.error ? must(await ask(base)) : first.data;
     },
     // Bite's own numbers. null when migration 066 has not been run yet.
     async stats() {
@@ -252,6 +259,23 @@ function liveApi() {
     },
     async setOrder(list, ids) {
       must(await db.rpc('set_editor_pick_order', { p_list: list, p_ids: ids }));
+    },
+    // Bite's words and photos for a place on a list, which the app shows
+    // in the guide view (migration 080). Each returns what was saved.
+    async setPickWords(list, restaurantId, words) {
+      return must(await db.rpc('set_editor_pick_words', { p_list: list, p_restaurant: restaurantId, p_note: words }));
+    },
+    async setPickPhotos(list, restaurantId, photos) {
+      return must(await db.rpc('set_editor_pick_photos', { p_list: list, p_restaurant: restaurantId, p_photos: photos })) ?? [];
+    },
+    // Puts one picture in Bite's own photo store, in the folder of the
+    // admin who is signed in, and returns its address.
+    async uploadPhoto(blob) {
+      const user = (await db.auth.getSession()).data.session?.user;
+      if (!user) throw new Error('Signed out. Sign in again.');
+      const path = `${user.id}/lists/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+      must(await db.storage.from('food-photos').upload(path, blob, { contentType: 'image/jpeg', cacheControl: '31536000' }));
+      return db.storage.from('food-photos').getPublicUrl(path).data.publicUrl;
     },
     async publish() {
       return must(await db.rpc('publish_editor_picks'));
@@ -367,6 +391,8 @@ function demoApi() {
   ].map(([list, n, live, pending, days], i) => ({
     list, restaurant_id: `demo-${n}`, position: i + 1, live, pending,
     published_at: live ? ago(days) : null, created_at: ago(days), restaurant: byId(`demo-${n}`),
+    note: i === 0 ? 'Steaks and whole fish cooked over charcoal in a Chinatown shophouse. The kitchen is open, so the fire is part of the room.' : null,
+    photos: [],
   }));
   const numbers = [
     [1, 31, 4.6, 44, 6, 5, 3], [2, 58, 4.2, 20, 9, 2, 1], [3, 12, 4.8, 37, 4, 4, 9], [5, 22, 3.9, 8, 2, 0, 0],
@@ -705,6 +731,35 @@ function demoApi() {
       });
       note('reordered', { list, detail: { moved: rows.length } });
     },
+    async setPickWords(list, id, words) {
+      await pause();
+      const row = picks.find((p) => p.list === list && p.restaurant_id === id);
+      if (!row) throw new Error('not on the list');
+      const clean = String(words ?? '').trim() || null;
+      if (clean && clean.length > 600) throw new Error('too long');
+      if (clean !== row.note) note(clean ? 'words_saved' : 'words_cleared', { list, place_name: byId(id)?.name ?? null, detail: { chars: clean?.length ?? 0 } });
+      row.note = clean;
+      return clean;
+    },
+    async setPickPhotos(list, id, photos) {
+      await pause();
+      const row = picks.find((p) => p.list === list && p.restaurant_id === id);
+      if (!row) throw new Error('not on the list');
+      if (photos.length > 10) throw new Error('too many photos');
+      row.photos = [...photos];
+      note('photos_saved', { list, place_name: byId(id)?.name ?? null, detail: { photos: photos.length } });
+      return row.photos;
+    },
+    async uploadPhoto(blob) {
+      await pause();
+      // Kept in the page itself: nothing is uploaded in the demo.
+      return new Promise((ok, no) => {
+        const reader = new FileReader();
+        reader.onload = () => ok(String(reader.result));
+        reader.onerror = () => no(new Error('That picture could not be read.'));
+        reader.readAsDataURL(blob);
+      });
+    },
     async publish() {
       await pause();
       const n = picks.filter((p) => p.pending).length;
@@ -855,7 +910,9 @@ async function refresh() {
   ops.refresh().catch(() => {});
   // Photos for the places on the lists, then draw the lists again.
   ensureThumbs(picks.map((p) => p.restaurant?.place_id)).then((got) => {
-    if (got && !document.querySelector('.sortable-chosen')) renderLists();
+    // Not while a row is being dragged or words are being typed: drawing
+    // the lists again would take the row, or the words, away.
+    if (got && !document.querySelector('.sortable-chosen') && !document.activeElement?.closest?.('.row-words')) renderLists();
   });
 }
 
@@ -958,6 +1015,153 @@ function nameButton(place, cls) {
   });
 }
 
+// THE WORDS AND PHOTOS OF A PLACE ON A LIST (2026-12-18). In the app a
+// list Bite made reads as a guide: each place has photos and a few
+// words. They are written here, under the place.
+//
+// The words save when the box is left, with no button, and the page is
+// NOT redrawn, so going from one box to the next never loses a word.
+// They never say Bite ate there unless Bite did.
+//
+// Photos are Bite's own. With none, the app shows Google's photos of
+// the place. A picture is made smaller in the browser first, which also
+// drops what the camera wrote into the file (where it was taken).
+// Taking a photo off a place unlinks it; the file itself stays in
+// Bite's store.
+const WORDS_MAX = 600;
+const PHOTOS_MAX = 10;
+
+async function shrink(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bmp.width * scale);
+  canvas.height = Math.round(bmp.height * scale);
+  canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  bmp.close?.();
+  return new Promise((ok, no) =>
+    canvas.toBlob((b) => (b ? ok(b) : no(new Error('That picture could not be read.'))), 'image/jpeg', 0.85),
+  );
+}
+
+function addPickPhotos(r, list, files) {
+  const have = r.photos ?? [];
+  const room = PHOTOS_MAX - have.length;
+  const chosen = [...files].filter((f) => f.type.startsWith('image/')).slice(0, Math.max(0, room));
+  if (!chosen.length) {
+    toast(room > 0 ? 'Choose a picture file.' : `A place can have up to ${PHOTOS_MAX} photos.`, true);
+    return;
+  }
+  change(async () => {
+    const urls = [];
+    for (const f of chosen) urls.push(await api.uploadPhoto(await shrink(f)));
+    await api.setPickPhotos(list.key, r.restaurant_id, [...have, ...urls]);
+  }, `${plural(chosen.length, 'photo')} added to ${r.restaurant.name}`);
+}
+
+function wordsBlock(r, list) {
+  const name = r.restaurant.name;
+  const status = el('span', { class: 'words-status' });
+  const count = (box) => {
+    const left = WORDS_MAX - box.value.length;
+    status.textContent = left <= 80 ? `${left} left` : '';
+    status.className = 'words-status';
+  };
+  const box = el('textarea', {
+    rows: '2',
+    maxlength: String(WORDS_MAX),
+    placeholder: 'Words for the guide view: what it is, what it is known for',
+    'aria-label': `Words for ${name} on ${list.label}`,
+    on: {
+      input: (evt) => {
+        count(evt.target);
+        fit();
+      },
+      // Fires when the box is left with different words in it.
+      change: async (evt) => {
+        const text = evt.target.value.trim();
+        if (text === (r.note ?? '')) return;
+        status.textContent = 'Saving';
+        try {
+          r.note = (await api.setPickWords(list.key, r.restaurant_id, text)) ?? null;
+          status.textContent = r.note ? 'Saved' : 'Cleared';
+          status.className = 'words-status ok';
+          // The History page hears about it, without the lists being redrawn.
+          api.log().then((rows) => {
+            log = rows;
+            renderHistory();
+          }).catch(() => {});
+        } catch (e) {
+          status.textContent = 'Not saved';
+          status.className = 'words-status bad';
+          toast(explain(e), true);
+        }
+      },
+    },
+  });
+  box.value = r.note ?? '';
+  // As tall as its words, so all of them can be read without scrolling.
+  // The stylesheet does it where the browser can (field-sizing); this is
+  // for the ones that cannot, and only while the box is on screen: a
+  // hidden box has no height to measure.
+  const fit = () => {
+    if (CSS.supports('field-sizing', 'content') || !box.offsetParent) return;
+    box.style.height = 'auto';
+    box.style.height = `${box.scrollHeight + 3}px`;
+  };
+  box.addEventListener('focus', fit);
+  requestAnimationFrame(fit);
+
+  const photos = r.photos ?? [];
+  const picker = el('input', {
+    type: 'file',
+    accept: 'image/jpeg,image/png,image/webp',
+    multiple: true,
+    hidden: true,
+    on: {
+      change: (evt) => {
+        const files = [...evt.target.files];
+        evt.target.value = '';
+        if (files.length) addPickPhotos(r, list, files);
+      },
+    },
+  });
+  return el('div', { class: 'row-words' }, [
+    box,
+    el('div', { class: 'words-foot' }, [
+      ...photos.map((u, i) =>
+        el('span', { class: 'words-photo' }, [
+          el('img', { src: u.startsWith('data:') ? u : u.replace(/#.*$/, ''), alt: `Photo ${i + 1} of ${name}`, loading: 'lazy' }),
+          el('button', {
+            type: 'button',
+            text: '×',
+            title: 'Take this photo off',
+            'aria-label': `Take photo ${i + 1} off ${name}`,
+            on: {
+              click: () =>
+                change(
+                  () => api.setPickPhotos(list.key, r.restaurant_id, photos.filter((x) => x !== u)),
+                  'Photo taken off',
+                ),
+            },
+          }),
+        ]),
+      ),
+      photos.length < PHOTOS_MAX
+        ? el('button', {
+            class: 'icon',
+            type: 'button',
+            text: photos.length ? 'Add Photos' : 'Add Your Own Photos',
+            title: photos.length ? '' : 'With none, the app shows Google’s photos of the place',
+            on: { click: () => picker.click() },
+          })
+        : null,
+      picker,
+      status,
+    ]),
+  ]);
+}
+
 function renderLists() {
   const grid = $('lists');
   grid.replaceChildren(
@@ -1015,6 +1219,7 @@ function renderLists() {
                 },
               }),
             ]),
+            leaving ? null : wordsBlock(r, list),
           ]),
         );
       }
@@ -1023,7 +1228,8 @@ function renderLists() {
       Sortable.create(ol, {
         animation: 160,
         draggable: '.row',
-        filter: '.icon',
+        // Typing in the words, or pressing a button, is not a drag.
+        filter: '.icon, .row-words',
         preventOnFilter: false,
         onEnd: (evt) => {
           lastDrag = Date.now();
@@ -2027,6 +2233,9 @@ function logLine(r) {
     case 'went_off': return `published the removal of ${place} from ${listName(r.list)}`;
     case 'removed': return `removed ${place} from ${listName(r.list)}`;
     case 'reordered': return `re-ranked ${listName(r.list)}`;
+    case 'words_saved': return `wrote the words for ${place} on ${listName(r.list)}`;
+    case 'words_cleared': return `cleared the words for ${place} on ${listName(r.list)}`;
+    case 'photos_saved': return `set ${plural(Number(d.photos ?? 0), 'photo')} for ${place} on ${listName(r.list)}`;
     case 'guide_created': return `started the guide "${d.title ?? ''}"`;
     case 'guide_saved': return `saved the guide "${d.title ?? ''}" (${plural(Number(d.places ?? 0), 'place')}, ${d.visibility === 'public' ? 'public' : 'private'})`;
     case 'guide_deleted': return `deleted the guide "${d.title ?? ''}"`;
