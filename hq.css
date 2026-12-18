@@ -228,6 +228,24 @@ a:hover { text-decoration: underline; }
   position: absolute; top: -5px; right: -5px; width: 20px; height: 20px; border-radius: 50%; border: 0; padding: 0;
   background: var(--ink); color: #fff; font-size: 13px; line-height: 20px; font-weight: 800; cursor: pointer;
 }
+/* Picking which of Google's photos the app shows */
+.gpick { display: grid; gap: 8px; padding: 12px; border-radius: 14px; background: var(--band); }
+.gpick[hidden] { display: none; }
+.gpick-note { margin: 0; font-size: 12.5px; line-height: 1.4; color: var(--ink2); }
+.gpick-note.bad { color: #B3261E; font-weight: 700; }
+.gpick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+.gpick-photo { position: relative; aspect-ratio: 1; padding: 0; border-radius: 12px; overflow: hidden; background: var(--line-strong); }
+.gpick-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.gpick-photo.on::after { content: ""; position: absolute; inset: 0; border-radius: 12px; box-shadow: inset 0 0 0 4px var(--lime); pointer-events: none; }
+.gpick-num {
+  position: absolute; top: 7px; left: 7px; min-width: 26px; height: 26px; padding: 0 6px; border-radius: 13px;
+  background: var(--lime); color: var(--ink); font-size: 14px; font-weight: 800; line-height: 26px; text-align: center;
+}
+.gpick-by {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 12px 7px 5px; font-size: 10px; font-weight: 700; color: #fff; text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: linear-gradient(transparent, rgba(0, 0, 0, 0.55));
+}
+.gpick-foot { display: flex; gap: 6px; }
 .row-badges:empty { display: none; }
 .badge { font-size: 11px; font-weight: 800; border-radius: 999px; padding: 3px 8px; white-space: nowrap; }
 .badge.add { background: var(--lime); color: var(--ink); }

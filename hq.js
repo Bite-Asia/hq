@@ -70,6 +70,10 @@ function explain(error) {
   if (/set_editor_pick_order/.test(m) && /not find|does not exist|schema cache/i.test(m)) {
     return 'Ranking needs migration 065. Run it in Supabase, then try again.';
   }
+  if (/set_editor_pick_google_photos/.test(m) && /not find|does not exist|schema cache/i.test(m)) {
+    return 'Picking Google photos needs migration 082. Run it in Supabase, then try again.';
+  }
+  if (/not a Google photo/i.test(m)) return 'That is not one of Google’s photos, so it was not saved.';
   if (/set_editor_pick_(words|photos)/.test(m) && /not find|does not exist|schema cache/i.test(m)) {
     return 'Words and photos need migration 080. Run it in Supabase, then try again.';
   }
@@ -179,6 +183,9 @@ function liveApi() {
       const base = `list, restaurant_id, position, live, pending, published_at, created_at, note, restaurant:restaurants(${PLACE})`;
       // photos is new in migration 080. Before it is run the same
       // question is asked without it, so the page still opens.
+      // google_photos is new in migration 082, asked for the same way.
+      const newest = await ask(`${base}, photos, google_photos`);
+      if (!newest.error) return newest.data;
       const first = await ask(`${base}, photos`);
       return first.error ? must(await ask(base)) : first.data;
     },
@@ -230,6 +237,9 @@ function liveApi() {
     placeDetails: (placeId) => google({ action: 'place', place_id: placeId }),
     checkStatuses: (placeIds) => google({ action: 'status', place_ids: placeIds }),
     thumbs: (placeIds) => google({ action: 'thumbs', place_ids: placeIds }),
+    // Every photo Google gives for a place (ten at most), each with the
+    // id a pick is saved by.
+    googlePhotos: (placeId) => google({ action: 'photos', place_id: placeId }),
     // A place Google found, saved into Bite the way the app saves one.
     // `as` is for a suggested place: the name and tags its suggestion
     // carries. They take hold only when the place is new to Bite. One
@@ -267,6 +277,11 @@ function liveApi() {
     },
     async setPickPhotos(list, restaurantId, photos) {
       return must(await db.rpc('set_editor_pick_photos', { p_list: list, p_restaurant: restaurantId, p_photos: photos })) ?? [];
+    },
+    // Which of Google's photos the app shows for a place, in order
+    // (migration 082). An empty list goes back to Google's own order.
+    async setPickGooglePhotos(list, restaurantId, ids) {
+      return must(await db.rpc('set_editor_pick_google_photos', { p_list: list, p_restaurant: restaurantId, p_ids: ids })) ?? [];
     },
     // Puts one picture in Bite's own photo store, in the folder of the
     // admin who is signed in, and returns its address.
@@ -393,6 +408,7 @@ function demoApi() {
     published_at: live ? ago(days) : null, created_at: ago(days), restaurant: byId(`demo-${n}`),
     note: i === 0 ? 'Steaks and whole fish cooked over charcoal in a Chinatown shophouse. The kitchen is open, so the fire is part of the room.' : null,
     photos: [],
+    google_photos: [],
   }));
   const numbers = [
     [1, 31, 4.6, 44, 6, 5, 3], [2, 58, 4.2, 20, 9, 2, 1], [3, 12, 4.8, 37, 4, 4, 9], [5, 22, 3.9, 8, 2, 0, 0],
@@ -655,6 +671,23 @@ function demoApi() {
     async thumbs(placeIds) {
       await pause();
       return { ok: true, places: placeIds.map((id, i) => ({ place_id: id, photo: swatch(i) })) };
+    },
+    async googlePhotos(placeId) {
+      await pause();
+      const who = ['Mei Ling', 'Arjun', 'Sam', null];
+      return {
+        ok: true,
+        photos: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => ({ id: `demo-photo-${placeId}-${i}`, uri: swatch(i), author: who[i % 4] })),
+      };
+    },
+    async setPickGooglePhotos(list, id, ids) {
+      await pause();
+      const row = picks.find((p) => p.list === list && p.restaurant_id === id);
+      if (!row) throw new Error('not on the list');
+      if (ids.length > 10) throw new Error('too many photos');
+      row.google_photos = [...new Set(ids)];
+      note('google_photos_saved', { list, place_name: byId(id)?.name ?? null, detail: { photos: row.google_photos.length } });
+      return [...row.google_photos];
     },
     async guides() {
       return guideRows.map((g) => ({ ...g, items: g.items.map((i) => ({ ...i })) }));
@@ -1059,6 +1092,158 @@ function addPickPhotos(r, list, files) {
   }, `${plural(chosen.length, 'photo')} added to ${r.restaurant.name}`);
 }
 
+// PICKING GOOGLE'S PHOTOS (2026-12-18). Arnold: "can we arrange the
+// photos of the restaurants according to google pics. so we can at
+// least pick the nice ones". A place with none of Bite's own photos
+// shows Google's in the app, in Google's order. Here the ones worth
+// showing are tapped, in the order to show them, and the app shows
+// those and only those.
+//
+// Google is asked only when the button is pressed (each ask costs),
+// and the answer is kept for a while: the picture links stop working
+// after that. What is saved is each photo's id on Google Maps, never
+// a link.
+const GPHOTO_FRESH_MS = 20 * 60 * 1000;
+const gphotoCache = new Map();
+// Which pickers are open, so redrawing the lists does not shut them.
+const gphotoOpen = new Set();
+
+function googlePicker(r, list, status) {
+  const name = r.restaurant.name;
+  const pid = r.restaurant.place_id;
+  const key = `${list.key}:${r.restaurant_id}`;
+  const panel = el('div', { class: 'gpick', hidden: true });
+  const label = () => {
+    const n = (r.google_photos ?? []).length;
+    return n ? `Google Photos: ${n} Picked` : 'Pick Google Photos';
+  };
+  const button = el('button', {
+    class: 'icon',
+    type: 'button',
+    text: label(),
+    'aria-expanded': 'false',
+    on: { click: () => (panel.hidden ? open() : close()) },
+  });
+  const close = () => {
+    gphotoOpen.delete(key);
+    panel.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+  };
+  const say = (text, bad = false) =>
+    panel.replaceChildren(el('p', { class: bad ? 'gpick-note bad' : 'gpick-note', text }));
+
+  let busy = false;
+  const save = async (ids) => {
+    if (busy) return;
+    busy = true;
+    status.textContent = 'Saving';
+    status.className = 'words-status';
+    try {
+      r.google_photos = await api.setPickGooglePhotos(list.key, r.restaurant_id, ids.slice(0, PHOTOS_MAX));
+      status.textContent = r.google_photos.length ? 'Saved' : 'Back to Google’s Order';
+      status.className = 'words-status ok';
+      button.textContent = label();
+      api.log().then((rows) => {
+        log = rows;
+        renderHistory();
+      }).catch(() => {});
+    } catch (e) {
+      status.textContent = 'Not saved';
+      status.className = 'words-status bad';
+      toast(explain(e), true);
+    }
+    busy = false;
+    draw();
+  };
+
+  const draw = () => {
+    const photos = gphotoCache.get(pid)?.photos ?? [];
+    const picks = r.google_photos ?? [];
+    // Picked, and among the photos Google sent this time.
+    const here = picks.filter((id) => photos.some((p) => p.id === id));
+    // Picked earlier, and not sent this time. Kept: Google may send it again.
+    const away = picks.filter((id) => !here.includes(id));
+    const line = here.length
+      ? `The app shows ${here.length === 1 ? 'this photo' : `these ${here.length} photos`}, in this order. Tap one to take it off, or another to add it.`
+      : 'Tap the photos to show, in the order to show them. With none picked, the app shows Google’s first five.';
+    // replaceChildren writes a missing piece out as the word 'null', so
+    // the pieces go through a list that drops them first.
+    const parts = [
+      el('p', { class: 'gpick-note', text: line }),
+      el(
+        'div',
+        { class: 'gpick-grid' },
+        photos.map((p, i) => {
+          const at = here.indexOf(p.id);
+          const on = at >= 0;
+          return el(
+            'button',
+            {
+              type: 'button',
+              class: on ? 'gpick-photo on' : 'gpick-photo',
+              'aria-pressed': String(on),
+              'aria-label': on
+                ? `Photo ${i + 1} of ${name}, shown ${at + 1}. Take it off`
+                : `Photo ${i + 1} of ${name}. Show it`,
+              on: { click: () => save(on ? [...here.filter((x) => x !== p.id), ...away] : [...here, p.id, ...away]) },
+            },
+            [
+              el('img', { src: p.uri, alt: '', loading: 'lazy' }),
+              on ? el('span', { class: 'gpick-num', text: String(at + 1) }) : null,
+              p.author ? el('span', { class: 'gpick-by', text: p.author }) : null,
+            ],
+          );
+        }),
+      ),
+      away.length
+        ? el('p', {
+            class: 'gpick-note',
+            text: `${plural(away.length, 'picked photo')} ${away.length === 1 ? 'is' : 'are'} not among the ones Google sent today. ${away.length === 1 ? 'It shows' : 'They show'} again if Google sends ${away.length === 1 ? 'it' : 'them'}.`,
+          })
+        : null,
+      el('div', { class: 'gpick-foot' }, [
+        picks.length
+          ? el('button', { class: 'icon', type: 'button', text: 'Use Google’s Order', on: { click: () => save([]) } })
+          : null,
+        el('button', { class: 'icon', type: 'button', text: 'Close', on: { click: close } }),
+      ]),
+    ];
+    panel.replaceChildren(...parts.filter(Boolean));
+  };
+
+  const open = async () => {
+    gphotoOpen.add(key);
+    panel.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    const got = gphotoCache.get(pid);
+    if (got && Date.now() - got.at < GPHOTO_FRESH_MS) {
+      draw();
+      return;
+    }
+    say('Asking Google');
+    const res = await api.googlePhotos(pid).catch(() => null);
+    if (!res?.ok) {
+      // The function as it was before this was added reads the ask as a
+      // search with nothing typed.
+      say(
+        res?.reason === 'bad_query'
+          ? 'Picking Google photos is not switched on yet. The hq-places function needs its update.'
+          : GOOGLE_SAYS[res?.reason] ?? GOOGLE_SAYS.failed,
+        true,
+      );
+      return;
+    }
+    if (!res.photos?.length) {
+      say('Google has no photos of this place.');
+      return;
+    }
+    gphotoCache.set(pid, { at: Date.now(), photos: res.photos });
+    draw();
+  };
+  if (gphotoOpen.has(key)) open();
+  return { button, panel };
+}
+
 function wordsBlock(r, list) {
   const name = r.restaurant.name;
   const status = el('span', { class: 'words-status' });
@@ -1113,6 +1298,9 @@ function wordsBlock(r, list) {
   requestAnimationFrame(fit);
 
   const photos = r.photos ?? [];
+  // Google's photos are only shown where Bite has none of its own, so
+  // that is the only time there is anything to pick.
+  const google = !photos.length && r.restaurant.place_id ? googlePicker(r, list, status) : null;
   const picker = el('input', {
     type: 'file',
     accept: 'image/jpeg,image/png,image/webp',
@@ -1156,9 +1344,11 @@ function wordsBlock(r, list) {
             on: { click: () => picker.click() },
           })
         : null,
+      google?.button,
       picker,
       status,
     ]),
+    google?.panel,
   ]);
 }
 
@@ -2248,6 +2438,10 @@ function logLine(r) {
     case 'reordered': return `re-ranked ${listName(r.list)}`;
     case 'words_saved': return `wrote the words for ${place} on ${listName(r.list)}`;
     case 'words_cleared': return `cleared the words for ${place} on ${listName(r.list)}`;
+    case 'google_photos_saved':
+      return Number(d.photos ?? 0)
+        ? `picked ${plural(Number(d.photos), 'Google photo')} for ${place} on ${listName(r.list)}`
+        : `went back to Google’s own photos for ${place} on ${listName(r.list)}`;
     case 'photos_saved': return `set ${plural(Number(d.photos ?? 0), 'photo')} for ${place} on ${listName(r.list)}`;
     case 'guide_created': return `started the guide "${d.title ?? ''}"`;
     case 'guide_saved': return `saved the guide "${d.title ?? ''}" (${plural(Number(d.places ?? 0), 'place')}, ${d.visibility === 'public' ? 'public' : 'private'})`;
