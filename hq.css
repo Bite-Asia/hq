@@ -236,6 +236,8 @@ a:hover { text-decoration: underline; }
 .suggest-head + .bugs { padding: 0 4px; }
 .suggest .bugs { margin-top: 0; }
 .suggest-why { font-size: 14.5px; margin-top: 4px; overflow-wrap: anywhere; }
+/* What a suggested place will be saved as: its cuisine, style and venue. */
+.suggest-tags { font-size: 13px; font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
 
 /* ── a listed place has closed ── */
 .closed { background: #F6DDD6; border-radius: var(--radius); padding: 16px 18px; display: grid; gap: 8px; border-left: 6px solid var(--danger); animation: rise 0.3s ease-out both; }

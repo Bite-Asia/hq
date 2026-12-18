@@ -33,7 +33,11 @@ made-up places and saves nothing.
   places for each list, with the reason and where it was read. They
   show above the lists. Add as Draft puts one on its list as a draft,
   Skip leaves it out, and nothing goes live until Publish. The switch
-  on the card turns the monthly round on or off.
+  on the card turns the monthly round on or off. A suggestion can say
+  what the place is: its cuisine, style and venue type show on the row
+  as Tags, with the everyday name when Google spells it another way,
+  and a place new to Bite is saved with them. A place Bite already
+  has keeps its own name and tags.
 - **What Bite is saying.** Most visited, top rated, most saved and
   rising places, from everyone on Bite. Totals only, never who.
 

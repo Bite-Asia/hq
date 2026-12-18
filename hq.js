@@ -12,7 +12,7 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0/+esm';
 import Sortable from 'https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/+esm';
 import { SUPABASE_URL, SUPABASE_KEY, LISTS, NEWLY_OPENED_DAYS, TOP25_SHOWN } from './config.js';
-import { classify, cuisineLabel } from './tags-cuisines.js';
+import { classify, cuisineLabel, isCuisine, isSubcuisine, VENUE_TYPES } from './tags-cuisines.js';
 import { areaFromAddress, areaLabel } from './tags-areas.js';
 import { initOps } from './ops.js';
 
@@ -224,12 +224,16 @@ function liveApi() {
     checkStatuses: (placeIds) => google({ action: 'status', place_ids: placeIds }),
     thumbs: (placeIds) => google({ action: 'thumbs', place_ids: placeIds }),
     // A place Google found, saved into Bite the way the app saves one.
-    async saveGooglePlace(p) {
-      const tags = classify(p.kind);
+    // `as` is for a suggested place: the name and tags its suggestion
+    // carries. They take hold only when the place is new to Bite. One
+    // Bite already has keeps its own name and tags: the database fills
+    // in what is missing and changes nothing else.
+    async saveGooglePlace(p, as = {}) {
+      const tags = as.tags ?? classify(p.kind);
       return must(
         await db.rpc('get_or_create_restaurant', {
           p_place_id: p.place_id,
-          p_name: p.name,
+          p_name: as.name || p.name,
           p_address: p.address,
           p_lat: p.lat,
           p_lng: p.lng,
@@ -438,7 +442,8 @@ function demoApi() {
   ].map(([query, screens, times, days]) => ({ query, screens, times, days }));
   // The monthly list refresh: places picked for each list, with the reason
   // and where it was read. A place Bite does not have yet carries Google's
-  // facts, in the shape the search gives them.
+  // facts, in the shape the search gives them. Two carry tags of their
+  // own (migration 079), and one of those its everyday name.
   let refreshMode = 'monthly';
   const thisRound = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
   const googlePlace = (n, name, street, kind, rating, count, price) => ({
@@ -457,7 +462,12 @@ function demoApi() {
       ['https://news.example.com/omakase-ito-closes']],
     ['newly_opened', 'add', 'Second Helping', 'Joo Chiat', 'Restaurant', null, googlePlace(32, 'Second Helping', 'Joo Chiat Demo Road', 'Restaurant', 4.7, 96, 2),
       'Opened three weeks ago in a Joo Chiat shophouse. A short menu of home-style plates, and early reviews agree on the claypot rice.',
-      ['https://www.example.com/new-openings', 'https://eats.example.com/second-helping-first-look']],
+      ['https://www.example.com/new-openings', 'https://eats.example.com/second-helping-first-look'],
+      { cuisine: 'Local', subcuisine: 'Zi Char', venue_type: 'Casual' }],
+    ['top25', 'add', '美味肉脞面 MEI WEI MINCED PORK NOODLE', 'Bedok', 'Restaurant', null, googlePlace(36, '美味肉脞面 MEI WEI MINCED PORK NOODLE', 'Bedok Demo Road', 'Restaurant', 3.8, 120, 1),
+      'Mei Wei Minced Pork Noodle. A hawker stall two guides single out for its dry minced pork noodles. Google: 3.8 from 120 reviews.',
+      ['https://www.example.com/guides/hawker-noodles', 'https://food.example.com/reviews/mei-wei'],
+      { cuisine: 'Local', subcuisine: 'Noodles', venue_type: 'Hawker', display_name: 'Mei Wei Minced Pork Noodle' }],
     ['sweet', 'add', 'Pandan Cloud Bakery', 'Tiong Bahru', 'Bakery', null, googlePlace(33, 'Pandan Cloud Bakery', 'Tiong Bahru Demo Road', 'Bakery', 4.5, 410, 1),
       'Pandan chiffon and kaya buns baked through the day, with a queue before nine most mornings. Sweet Tooth is the thinnest list, with one live place.',
       ['https://bakes.example.com/pandan-cloud']],
@@ -467,8 +477,9 @@ function demoApi() {
     ['brews', 'add', 'Kettle & Whisk', 'Bugis', 'Tea House', null, googlePlace(35, 'Kettle & Whisk', 'Demo Street, Bugis', 'Tea House', 4.3, 188, 2),
       'A matcha bar with a good whisked-to-order menu. The room is small and the queue is long at weekends.',
       ['https://example.com/matcha-bars']],
-  ].map(([list, action, name, area, kind, have, place, why, sources], i) => ({
+  ].map(([list, action, name, area, kind, have, place, why, sources, tags = {}], i) => ({
     id: `pick-${i + 1}`, created_at: ago(3), round: thisRound, list, action, name, area, kind, why, sources,
+    cuisine: null, subcuisine: null, venue_type: null, display_name: null, ...tags,
     restaurant_id: have ? `demo-${have}` : null, place,
     status: name === 'Kettle & Whisk' ? 'skipped' : 'waiting', decided_at: name === 'Kettle & Whisk' ? ago(1) : null,
   }));
@@ -667,11 +678,11 @@ function demoApi() {
         },
       };
     },
-    async saveGooglePlace(p) {
+    async saveGooglePlace(p, as = {}) {
       const have = places.find((x) => x.place_id === p.place_id);
       if (have) return have.id;
-      const tags = classify(p.kind);
-      const made = { id: `demo-${p.place_id}`, place_id: p.place_id, name: p.name, cuisine: tags.cuisine, subcuisine: tags.subcuisine, area: areaFromAddress(p.address), address: p.address, maps_url: p.maps_url };
+      const tags = as.tags ?? classify(p.kind);
+      const made = { id: `demo-${p.place_id}`, place_id: p.place_id, name: as.name || p.name, cuisine: tags.cuisine, subcuisine: tags.subcuisine, venue_type: tags.venue_type, area: areaFromAddress(p.address), address: p.address, maps_url: p.maps_url };
       places.push(made);
       return made.id;
     },
@@ -705,7 +716,7 @@ function demoApi() {
       await pause();
       // Waiting ones first, as the real function answers.
       return {
-        mode: refreshMode, last_run: ago(3), last_note: '7 places picked across the four lists.',
+        mode: refreshMode, last_run: ago(3), last_note: '8 places picked across the four lists.',
         suggestions: suggestRows.map((s) => ({ ...s })).sort((a, b) => (b.status === 'waiting') - (a.status === 'waiting')),
       };
     },
@@ -1148,6 +1159,8 @@ function renderResults() {
 // writes them to the database (migration 078). Here each one is added as
 // a draft or skipped. Adding makes the same two calls as the search
 // panel, so nothing a suggestion does reaches the app without Publish.
+// A suggestion may also say what the place is (migration 079): its
+// cuisine, style, venue type and everyday name, read from its sources.
 
 const REFRESH_MODES = [['monthly', 'Every Month'], ['off', 'Off']];
 
@@ -1164,15 +1177,46 @@ function sourceLink(url) {
   return el('a', { href: u.href, target: '_blank', rel: 'noopener noreferrer', text: u.hostname.replace(/^www\./, '') });
 }
 
+// The tags a suggested place is saved with. What the suggestion read in
+// its sources comes first (migration 079); Google's kind fills in the
+// rest. A tag that is not one of Bite's is dropped, not saved.
+function suggestedTags(s) {
+  const guess = classify(s.place?.kind);
+  const cuisine = isCuisine(s.cuisine) ? s.cuisine : null;
+  const venue = VENUE_TYPES.includes(s.venue_type) ? s.venue_type : null;
+  if (cuisine) {
+    const style = isSubcuisine(cuisine, s.subcuisine) ? s.subcuisine : cuisine === guess.cuisine ? guess.subcuisine : null;
+    return { cuisine, subcuisine: style, venue_type: venue ?? guess.venue_type };
+  }
+  // A cafe, bar or dessert shop has no cuisine, so Google's catch-all
+  // "Restaurant" must not make one Fusion.
+  if (venue && ['Cafe', 'Bar', 'Dessert'].includes(venue) && guess.cuisine === 'Fusion') {
+    return { cuisine: null, subcuisine: null, venue_type: venue };
+  }
+  return { cuisine: guess.cuisine, subcuisine: guess.subcuisine, venue_type: venue ?? guess.venue_type };
+}
+
+// The everyday name a suggestion gives a place whose name on Google is
+// in another script or in capitals. null when it gives none.
+function suggestedName(s) {
+  const name = typeof s.display_name === 'string' ? s.display_name.replace(/\s+/g, ' ').trim() : '';
+  return name && name.length <= 120 ? name : null;
+}
+
+// A suggestion's name and tags count only for a place Bite does not
+// have yet. One it has keeps its own.
+const isNewPlace = (s) => s.action !== 'remove' && !s.restaurant_id && Boolean(s.place?.place_id);
+
 // Puts a suggested place on its list as a draft, then marks the
-// suggestion done. A place Bite does not have yet is saved first.
+// suggestion done. A place Bite does not have yet is saved first, under
+// the name and tags the suggestion carries.
 function addSuggested(s, list) {
   let said = '';
   return change(async () => {
     let id = s.restaurant_id ?? null;
     if (!id) {
       if (!s.place?.place_id) throw new Error('This suggestion has no place to add.');
-      id = await api.saveGooglePlace(s.place);
+      id = await api.saveGooglePlace(s.place, { name: suggestedName(s), tags: suggestedTags(s) });
     }
     if (!id) throw new Error('The place could not be saved.');
     const already = isOn(list.key, id);
@@ -1201,6 +1245,12 @@ function suggestionRow(s, list) {
   const remove = s.action === 'remove';
   // A skipped one sits apart from its list's heading, so it names the list itself.
   const meta = [s.status === 'skipped' ? list.label : null, remove ? 'Suggested to come off' : null, s.area, s.kind].filter(Boolean).join(' · ');
+  // What a new place will be saved as, so it can be checked before adding.
+  const fresh = isNewPlace(s);
+  const saveAs = fresh ? suggestedName(s) : null;
+  const tags = fresh ? suggestedTags(s) : null;
+  const tagLine = tags ? [cuisineLabel(tags.cuisine, tags.subcuisine), tags.venue_type].filter(Boolean).join(' · ') : '';
+  const googleName = String(s.name ?? s.place?.name ?? '');
   const links = [
     ...(Array.isArray(s.sources) ? s.sources : []).map(sourceLink).filter(Boolean).slice(0, 4),
     mapsLink(s.place?.maps_url, 'Google Maps'),
@@ -1210,8 +1260,10 @@ function suggestionRow(s, list) {
   return el('div', { class: 'bug' }, [
     el('div', { class: 'bug-top' }, [
       el('div', {}, [
-        el('b', { text: String(s.name ?? s.place?.name ?? 'A place') }),
+        el('b', { text: saveAs ?? (googleName || 'A place') }),
         meta ? el('span', { class: 'quiet small', text: meta }) : null,
+        saveAs && saveAs !== googleName ? el('span', { class: 'quiet small', text: `On Google: ${googleName}` }) : null,
+        tagLine ? el('span', { class: 'suggest-tags', text: `Tags: ${tagLine}` }) : null,
         s.why ? el('p', { class: 'suggest-why', text: String(s.why) }) : null,
         links.length ? el('div', { class: 'result-links' }, links) : null,
       ]),
