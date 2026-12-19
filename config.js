@@ -23,6 +23,14 @@ export const LISTS = [
   {
     "key": "brews",
     "label": "Coffee & Matcha"
+  },
+  {
+    "key": "trending",
+    "label": "Trending"
+  },
+  {
+    "key": "gems",
+    "label": "Hidden Gems"
   }
 ];
 
