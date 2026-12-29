@@ -33,7 +33,10 @@ body {
   font-weight: 500;
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
+  accent-color: var(--olive);
 }
+::selection { background: var(--lime); color: var(--ink); }
+input, textarea { caret-color: var(--olive); }
 
 h1, h2, h3, p { margin: 0; }
 h2 { font-size: 20px; font-weight: 800; letter-spacing: -0.4px; }
@@ -124,10 +127,18 @@ a:hover { text-decoration: underline; }
 .top .primary:disabled { background: rgba(255, 255, 255, 0.14); color: rgba(255, 255, 255, 0.6); opacity: 1; }
 .flag { background: var(--lime); color: var(--ink); font-size: 13px; font-weight: 800; padding: 5px 12px; border-radius: 999px; }
 
-.tabs { display: flex; gap: 4px; background: rgba(255, 255, 255, 0.09); border-radius: 999px; padding: 4px; }
-.tab { background: transparent; color: rgba(255, 255, 255, 0.72); padding: 8px 18px; }
+.tabs { display: flex; gap: 4px; background: rgba(255, 255, 255, 0.09); border-radius: 999px; padding: 4px; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tab { background: transparent; color: rgba(255, 255, 255, 0.72); padding: 8px 18px; flex: none; white-space: nowrap; }
 .tab:hover { color: #fff; }
 .tab.on { background: var(--lime); color: var(--ink); }
+/* A phone: the brand and the buttons share the first row, the tabs run under them and slide sideways. */
+@media (max-width: 760px) {
+  .top { gap: 10px 12px; padding: 10px 16px; }
+  .top-right { order: 2; }
+  .tabs { order: 3; flex-basis: 100%; }
+  .tab { padding: 8px 14px; }
+}
 
 /* ── hello, and the whole app in a few numbers ── */
 .hero { padding: 28px 24px 4px; display: grid; gap: 18px; }
@@ -150,10 +161,22 @@ a:hover { text-decoration: underline; }
 
 .layout { display: grid; grid-template-columns: minmax(300px, 370px) minmax(0, 1fr); gap: 22px; padding: 22px 24px 70px; align-items: start; }
 @media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 600px) {
+  .hero { padding: 22px 16px 4px; }
+  .layout { padding: 16px 16px 60px; }
+  .card, .ops .card { padding: 16px; }
+  .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .total { padding: 14px 16px; }
+  .total b { font-size: 28px; }
+  .total:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .todo-item { grid-template-columns: 30px minmax(0, 1fr); }
+  .todo-item > button { grid-column: 2; justify-self: start; }
+  .insights .list-grid { grid-template-columns: minmax(0, 1fr); }
+}
 .main { display: grid; gap: 38px; min-width: 0; animation: rise 0.3s ease-out both; }
 
 /* ── add a place ── */
-.find { position: sticky; top: 84px; display: grid; gap: 10px; max-height: calc(100vh - 106px); overflow: auto; border-top: 6px solid var(--lime); }
+.find { position: sticky; top: calc(var(--top-h, 64px) + 20px); display: grid; gap: 10px; max-height: calc(100vh - var(--top-h, 64px) - 42px); overflow: auto; border-top: 6px solid var(--lime); }
 @media (max-width: 900px) { .find { position: static; max-height: none; } }
 #search-form { display: grid; gap: 8px; }
 #search { font-size: 16px; }
@@ -274,14 +297,14 @@ a:hover { text-decoration: underline; }
 .suggest-tags { font-size: 13px; font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
 
 /* ── a listed place has closed ── */
-.closed { background: #F6DDD6; border-radius: var(--radius); padding: 16px 18px; display: grid; gap: 8px; border-left: 6px solid var(--danger); animation: rise 0.3s ease-out both; }
+.closed { background: #F6DDD6; border-radius: var(--radius); padding: 16px 18px; display: grid; gap: 8px; animation: rise 0.3s ease-out both; }
 .closed h3 { color: var(--danger); font-size: 16px; }
 .closed-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 14px; }
 .closed .plain { background: var(--card); }
 
 /* ── what Bite is saying ── */
 .insights h2 { font-size: 26px; letter-spacing: -0.8px; margin-bottom: 2px; }
-.insights .list-grid { margin-top: 14px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
+.insights .list-grid { margin-top: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .insights .list-head { background: var(--card); padding: 16px 18px 4px; }
 .insights .list-head h3 { font-size: 17px; letter-spacing: -0.3px; }
 .insights .list-body { padding: 4px 12px 12px; }

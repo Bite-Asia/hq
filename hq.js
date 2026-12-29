@@ -2680,6 +2680,12 @@ $('search-form').addEventListener('submit', (evt) => {
 
 for (const t of TABS) $(`tab-${t}`).addEventListener('click', () => setTab(t));
 
+// The search panel sticks under the top bar, however tall the bar is
+// today (it wraps on a narrow window): the bar's height is kept in --top-h.
+new ResizeObserver(([entry]) => {
+  document.documentElement.style.setProperty('--top-h', `${entry.target.offsetHeight}px`);
+}).observe(document.querySelector('.top'));
+
 // Leaving the page with an unsaved guide asks first.
 window.addEventListener('beforeunload', (evt) => {
   if (draft?.dirty) evt.preventDefault();
