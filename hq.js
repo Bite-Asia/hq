@@ -56,7 +56,9 @@ function toast(message, bad = false) {
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
-    t.hidden = true;
+    // It leaves the way it came, then is taken off the page.
+    t.classList.add('leaving');
+    t.addEventListener('animationend', () => { if (t.classList.contains('leaving')) { t.hidden = true; t.classList.remove('leaving'); } }, { once: true });
   }, bad ? 6000 : 2600);
 }
 
@@ -2685,6 +2687,11 @@ for (const t of TABS) $(`tab-${t}`).addEventListener('click', () => setTab(t));
 new ResizeObserver(([entry]) => {
   document.documentElement.style.setProperty('--top-h', `${entry.target.offsetHeight}px`);
 }).observe(document.querySelector('.top'));
+
+// The top bar casts its shadow only once the page has scrolled under it.
+const scrolled = () => document.documentElement.classList.toggle('scrolled', window.scrollY > 4);
+window.addEventListener('scroll', scrolled, { passive: true });
+scrolled();
 
 // Leaving the page with an unsaved guide asks first.
 window.addEventListener('beforeunload', (evt) => {
