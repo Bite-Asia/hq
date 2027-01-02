@@ -31,6 +31,10 @@ const SCREENS = {
   '/curated/newly_opened': 'Newly Opened',
   '/curated/sweet': 'Sweet Tooth',
   '/curated/brews': 'Coffee & Matcha',
+  '/curated/trending': 'Trending',
+  '/curated/gems': 'Hidden Gems',
+  '/curated/supper': 'Late Night Supper',
+  '/curated/pets': 'Pet Friendly',
 };
 const screenName = (path) =>
   SCREENS[path] ??

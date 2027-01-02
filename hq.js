@@ -11,7 +11,7 @@
 
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0/+esm';
 import Sortable from 'https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/+esm';
-import { SUPABASE_URL, SUPABASE_KEY, LISTS, NEWLY_OPENED_DAYS, TOP25_SHOWN } from './config.js';
+import { SUPABASE_URL, SUPABASE_KEY, LISTS, NEWLY_OPENED_DAYS, NEWLY_OPENED_MONTHS, TOP25_SHOWN } from './config.js';
 import { classify, cuisineLabel, isCuisine, isSubcuisine, VENUE_TYPES } from './tags-cuisines.js';
 import { areaFromAddress, areaLabel } from './tags-areas.js';
 import { initOps } from './ops.js';
@@ -186,6 +186,9 @@ function liveApi() {
       // photos is new in migration 080. Before it is run the same
       // question is asked without it, so the page still opens.
       // google_photos is new in migration 082, asked for the same way.
+      // opened_on is new in migration 124, asked for the same way.
+      const dated = await ask(`${base}, photos, google_photos, opened_on`);
+      if (!dated.error) return dated.data;
       const newest = await ask(`${base}, photos, google_photos`);
       if (!newest.error) return newest.data;
       const first = await ask(`${base}, photos`);
@@ -276,6 +279,11 @@ function liveApi() {
     // in the guide view (migration 080). Each returns what was saved.
     async setPickWords(list, restaurantId, words) {
       return must(await db.rpc('set_editor_pick_words', { p_list: list, p_restaurant: restaurantId, p_note: words }));
+    },
+    // The day a place on Newly Opened opened (migration 124). Its six
+    // months are counted from it. null takes the date off.
+    async setPickOpened(list, restaurantId, day) {
+      return must(await db.rpc('set_editor_pick_opened', { p_list: list, p_restaurant: restaurantId, p_opened: day }));
     },
     async setPickPhotos(list, restaurantId, photos) {
       return must(await db.rpc('set_editor_pick_photos', { p_list: list, p_restaurant: restaurantId, p_photos: photos })) ?? [];
@@ -507,7 +515,7 @@ function demoApi() {
     ['newly_opened', 'add', 'Second Helping', 'Joo Chiat', 'Restaurant', null, googlePlace(32, 'Second Helping', 'Joo Chiat Demo Road', 'Restaurant', 4.7, 96, 2),
       'Opened three weeks ago in a Joo Chiat shophouse. A short menu of home-style plates, and early reviews agree on the claypot rice.',
       ['https://www.example.com/new-openings', 'https://eats.example.com/second-helping-first-look'],
-      { cuisine: 'Local', subcuisine: 'Zi Char', venue_type: 'Casual', words: 'Home-style plates in a Joo Chiat shophouse, with a short menu. The claypot rice is the dish early reviews single out.' }],
+      { cuisine: 'Local', subcuisine: 'Zi Char', venue_type: 'Casual', words: 'Home-style plates in a Joo Chiat shophouse, with a short menu. The claypot rice is the dish early reviews single out.', google_photos: ['demo-photo-g-32-2', 'demo-photo-g-32-0'], opened_on: '2026-12-10' }],
     ['top25', 'add', '美味肉脞面 MEI WEI MINCED PORK NOODLE', 'Bedok', 'Restaurant', null, googlePlace(36, '美味肉脞面 MEI WEI MINCED PORK NOODLE', 'Bedok Demo Road', 'Restaurant', 3.8, 120, 1),
       'Mei Wei Minced Pork Noodle. A hawker stall two guides single out for its dry minced pork noodles. Google: 3.8 from 120 reviews.',
       ['https://www.example.com/guides/hawker-noodles', 'https://food.example.com/reviews/mei-wei'],
@@ -523,7 +531,7 @@ function demoApi() {
       ['https://example.com/matcha-bars']],
   ].map(([list, action, name, area, kind, have, place, why, sources, tags = {}], i) => ({
     id: `pick-${i + 1}`, created_at: ago(3), round: thisRound, list, action, name, area, kind, why, sources,
-    cuisine: null, subcuisine: null, venue_type: null, display_name: null, ...tags,
+    cuisine: null, subcuisine: null, venue_type: null, display_name: null, google_photos: [], opened_on: null, ...tags,
     restaurant_id: have ? `demo-${have}` : null, place,
     status: name === 'Kettle & Whisk' ? 'skipped' : 'waiting', decided_at: name === 'Kettle & Whisk' ? ago(1) : null,
   }));
@@ -775,6 +783,13 @@ function demoApi() {
       if (clean !== row.note) note(clean ? 'words_saved' : 'words_cleared', { list, place_name: byId(id)?.name ?? null, detail: { chars: clean?.length ?? 0 } });
       row.note = clean;
       return clean;
+    },
+    async setPickOpened(list, id, day) {
+      await pause();
+      const row = picks.find((p) => p.list === list && p.restaurant_id === id);
+      if (!row) throw new Error('not on the list');
+      row.opened_on = day;
+      return day;
     },
     async setPickPhotos(list, id, photos) {
       await pause();
@@ -1246,6 +1261,26 @@ function googlePicker(r, list, status) {
   return { button, panel };
 }
 
+// The day a place opened, kept under it on Newly Opened.
+function openedField(r, list) {
+  const input = el('input', {
+    type: 'date',
+    min: '2000-01-01',
+    'aria-label': `Opening date of ${r.restaurant.name}`,
+    on: {
+      change: (evt) => {
+        // A year still being typed (0002) is not a date yet.
+        if (!evt.target.checkValidity()) return;
+        const day = evt.target.value || null;
+        if (day === (r.opened_on ?? null)) return;
+        change(() => api.setPickOpened(list.key, r.restaurant_id, day), day ? 'Opening date saved' : 'Opening date taken off');
+      },
+    },
+  });
+  input.value = r.opened_on ?? '';
+  return el('label', { class: 'row-opened' }, ['Opened on', input]);
+}
+
 function wordsBlock(r, list) {
   const name = r.restaurant.name;
   const status = el('span', { class: 'words-status' });
@@ -1299,6 +1334,9 @@ function wordsBlock(r, list) {
   box.addEventListener('focus', fit);
   requestAnimationFrame(fit);
 
+  // opened_on is missing from the row until migration 124 has been run.
+  const opened = list.key === 'newly_opened' && (DEMO || 'opened_on' in r) ? openedField(r, list) : null;
+
   const photos = r.photos ?? [];
   // Google's photos are only shown where Bite has none of its own, so
   // that is the only time there is anything to pick.
@@ -1317,6 +1355,7 @@ function wordsBlock(r, list) {
     },
   });
   return el('div', { class: 'row-words' }, [
+    opened,
     box,
     el('div', { class: 'words-foot' }, [
       ...photos.map((u, i) =>
@@ -1376,8 +1415,8 @@ function renderLists() {
           items.push(el('li', { class: 'cut', text: `The app shows the first ${TOP25_SHOWN}. These are waiting below the line.` }));
         }
         let note = placeMeta(r.restaurant);
-        if (list.key === 'newly_opened' && r.live && r.published_at) {
-          const left = NEWLY_OPENED_DAYS - Math.floor((Date.now() - new Date(r.published_at).getTime()) / DAY);
+        if (list.key === 'newly_opened' && (r.opened_on || (r.live && r.published_at))) {
+          const left = Math.ceil((newUntil(r) - Date.now()) / DAY);
           note = `${left > 0 ? `${left} day${left === 1 ? '' : 's'} left` : 'No longer shown'}${note ? ` · ${note}` : ''}`;
         }
         const numbers = statsLine(statsById.get(r.restaurant_id));
@@ -1607,34 +1646,71 @@ const isNewPlace = (s) => s.action !== 'remove' && !s.restaurant_id && Boolean(s
 
 // Puts a suggested place on its list as a draft, then marks the
 // suggestion done. A place Bite does not have yet is saved first, under
-// the name and tags the suggestion carries.
+// the name and tags the suggestion carries. Gives back what is missing:
+// an empty list when everything the suggestion carries was saved.
+async function draftSuggested(s, list) {
+  let id = s.restaurant_id ?? null;
+  if (!id) {
+    if (!s.place?.place_id) throw new Error('This suggestion has no place to add.');
+    id = await api.saveGooglePlace(s.place, { name: suggestedName(s), tags: suggestedTags(s) });
+  }
+  if (!id) throw new Error('The place could not be saved.');
+  const already = isOn(list.key, id);
+  if (!already) await api.setPick(list.key, id, true);
+  // What the suggestion carries for the app goes on the pick with it:
+  // its words (migration 081), the Google photos picked for it and its
+  // opening date (125). A pick that already has its own keeps them. On a
+  // draft they are hidden with the draft, and can be changed under the
+  // place before Publish.
+  const pick = already ? pickOf(list.key, id) : null;
+  const lost = [];
+  const put = (what, work) => work.catch(() => lost.push(what));
+  const words = String(s.words ?? '').trim();
+  if (words && !pick?.note) await put('words', api.setPickWords(list.key, id, words));
+  const photos = Array.isArray(s.google_photos) ? s.google_photos : [];
+  if (photos.length && !pick?.google_photos?.length) await put('photos', api.setPickGooglePhotos(list.key, id, photos));
+  if (list.key === 'newly_opened' && s.opened_on && !pick?.opened_on) await put('opening date', api.setPickOpened(list.key, id, s.opened_on));
+  await api.decideSuggestion(s.id, 'added');
+  return { already, lost };
+}
+
 function addSuggested(s, list) {
   let said = '';
   return change(async () => {
-    let id = s.restaurant_id ?? null;
-    if (!id) {
-      if (!s.place?.place_id) throw new Error('This suggestion has no place to add.');
-      id = await api.saveGooglePlace(s.place, { name: suggestedName(s), tags: suggestedTags(s) });
-    }
-    if (!id) throw new Error('The place could not be saved.');
-    const already = isOn(list.key, id);
-    if (!already) await api.setPick(list.key, id, true);
-    // The words the monthly task wrote for the app (migration 081) go on
-    // the pick with it, unless the place is already on the list with
-    // words of its own. On a draft they are hidden with the draft, and
-    // they can be changed under the place before Publish.
-    const words = String(s.words ?? '').trim();
-    let wordsLost = false;
-    if (words && !pickOf(list.key, id)?.note) {
-      await api.setPickWords(list.key, id, words).catch(() => {
-        wordsLost = true;
-      });
-    }
-    await api.decideSuggestion(s.id, 'added');
+    const { already, lost } = await draftSuggested(s, list);
     said = already ? `Already on ${list.label}` : `Added to ${list.label} as a draft`;
-    if (wordsLost) said += '. Its words were not saved: type them under the place';
+    if (lost.length) said += `. Not saved: ${lost.join(', ')}. Add that under the place`;
   }).then(() => {
     if (said) toast(said);
+  });
+}
+
+// Every place waiting for one list, added as a draft in one go. One that
+// fails stays in the suggestions, so pressing again tries only those.
+function addAllSuggested(rows, list) {
+  let said = '';
+  let bad = false;
+  return change(async () => {
+    let added = 0;
+    const missed = [];
+    const partly = [];
+    for (const s of rows) {
+      const name = suggestedName(s) ?? s.name;
+      toast(`Adding ${added + missed.length + 1} of ${rows.length} to ${list.label}`);
+      try {
+        const { lost } = await draftSuggested(s, list);
+        added += 1;
+        if (lost.length) partly.push(`${name} (${lost.join(', ')})`);
+      } catch {
+        missed.push(name);
+      }
+    }
+    said = `${plural(added, 'place')} added to ${list.label} as ${added === 1 ? 'a draft' : 'drafts'}`;
+    if (partly.length) said += `. Not fully saved: ${partly.join(', ')}`;
+    if (missed.length) said += `. Not added: ${missed.join(', ')}. Press again to retry`;
+    bad = partly.length + missed.length > 0;
+  }).then(() => {
+    if (said) toast(said, bad);
   });
 }
 
@@ -1676,6 +1752,8 @@ function suggestionRow(s, list) {
         tagLine ? el('span', { class: 'suggest-tags', text: `Tags: ${tagLine}` }) : null,
         s.why ? el('p', { class: 'suggest-why', text: String(s.why) }) : null,
         !remove && s.words ? el('p', { class: 'suggest-words', text: `In the app: ${String(s.words)}` }) : null,
+        !remove && s.google_photos?.length ? el('p', { class: 'suggest-tags', text: `Google photos picked: ${s.google_photos.length}` }) : null,
+        !remove && s.opened_on ? el('p', { class: 'suggest-tags', text: `Opened on ${new Date(`${s.opened_on}T12:00:00`).toLocaleDateString('en-SG', { day: 'numeric', month: 'long', year: 'numeric' })}` }) : null,
         links.length ? el('div', { class: 'result-links' }, links) : null,
       ]),
       el('div', { class: 'bug-acts' }, s.status === 'skipped'
@@ -1762,6 +1840,17 @@ function suggestedCard() {
           el('h3', { text: list.label }),
           el('p', { text: `${rows.length} suggested · ${has} on the list now` }),
         ]);
+        const adds = rows.filter((s) => s.action !== 'remove');
+        if (adds.length > 1) {
+          head.append(
+            el('button', {
+              class: 'plain small-btn',
+              type: 'button',
+              text: `Add All ${adds.length} as Drafts`,
+              on: { click: () => addAllSuggested(adds, list) },
+            }),
+          );
+        }
         if (page) {
           head.style.background = page.plate;
           head.style.color = page.on;
@@ -2092,18 +2181,32 @@ async function checkClosed(force) {
 
 const PAGES = {
   top25: { title: 'Top 25 on Bite', blurb: 'Chosen by Bite. The places worth your time right now.', plate: '#43301E', on: '#B5D334' },
-  newly_opened: { title: 'Newly opened', blurb: 'Opened in the last month. Added by Bite as they appear.', plate: '#EDF4D4', on: '#55700B', empty: 'Bite is still out scouting the new openings. Check back soon.' },
+  newly_opened: { title: 'Newly Opened', blurb: 'Opened in the last six months. Added by Bite as they appear.', plate: '#EDF4D4', on: '#55700B', empty: 'Bite is still out scouting the new openings. Check back soon.' },
   sweet: { title: 'Sweet Tooth', blurb: 'Desserts, bakes, and anything sweet. Picked by Bite.', plate: '#55700B', on: '#EDF4D4', empty: 'Bite is still picking the sweet spots. Check back soon.' },
   brews: { title: 'Coffee & Matcha', blurb: 'Worth it for the cup. Good coffee, good matcha, picked by Bite.', plate: '#EFEBE4', on: '#43301E', empty: 'Bite is still tasting its way round. Check back soon.' },
+  trending: { title: 'Trending', blurb: 'Where to go right now.', plate: '#B5D334', on: '#43301E' },
+  gems: { title: 'Hidden Gems', blurb: 'Loved by a few, unknown to the rest. Get there before the queue does.', plate: '#FFFFFF', on: '#43301E' },
+  supper: { title: 'Late Night Supper Spots', blurb: 'For when dinner was hours ago. Open to midnight or later, picked by Bite.', plate: '#2B1E13', on: '#EDF4D4', empty: 'Bite is still out past midnight. Check back soon.' },
+  pets: { title: 'Pet Friendly', blurb: 'Good food, and room for the one on the leash. Picked by Bite.', plate: '#C6C98F', on: '#43301E', empty: 'Bite is still sniffing these out. Check back soon.' },
 };
 
 let previewOf = null; // { list, mode: 'after' | 'now' }
+
+// When a place stops being newly opened, in milliseconds: six months
+// after it opened (midnight in Singapore), or 31 days after it went live
+// when there is no opening date. The app's rule is lib/editorLists.ts.
+function newUntil(r) {
+  const [y, m, d] = String(r.opened_on ?? '').split('-').map(Number);
+  if (!y || !m || !d) return new Date(r.published_at ?? r.created_at).getTime() + NEWLY_OPENED_DAYS * DAY;
+  const lastDay = new Date(Date.UTC(y, m + NEWLY_OPENED_MONTHS, 0)).getUTCDate();
+  return Date.UTC(y, m - 1 + NEWLY_OPENED_MONTHS, Math.min(d, lastDay)) - 8 * 3600000;
+}
 
 // The rows a person would see: after the next publish, or right now.
 function previewRows(list, mode) {
   let rows = rowsOf(list.key).filter((r) => (mode === 'after' ? r.pending !== 'remove' : r.live));
   if (list.key === 'newly_opened') {
-    rows = rows.filter((r) => !r.live || !r.published_at || Date.now() - new Date(r.published_at).getTime() < NEWLY_OPENED_DAYS * DAY);
+    rows = rows.filter((r) => (r.pending === 'add' && !r.opened_on) || Date.now() < newUntil(r));
   }
   return list.key === 'top25' ? rows.slice(0, TOP25_SHOWN) : rows;
 }
