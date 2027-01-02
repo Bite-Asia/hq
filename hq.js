@@ -512,6 +512,13 @@ function demoApi() {
     ['top25', 'remove', 'Omakase Ito', 'Orchard', 'Japanese Restaurant', 6, null,
       'Google now marks it as closed for good, and nobody on Bite has logged a visit since October.',
       ['https://news.example.com/omakase-ito-closes']],
+    ['top25', 'add', 'Charcoal & Smoke', 'Chinatown', 'Restaurant', 1, null,
+      'Already live on this list with older, shorter words. This replaces them.',
+      ['https://www.example.com/reviews/charcoal-and-smoke'],
+      { words: 'Steaks and whole fish cooked over charcoal, in a Chinatown shophouse with an open kitchen.\n\nVerdict: Go for the fish.\n\nRecommendations:\n• Whole sea bass\n• Hanger steak', google_photos: ['demo-photo-g-1-1'] }],
+    ['top25', 'add', 'Uncle Tan Chicken Rice', 'Katong', 'Restaurant', 2, null,
+      'Already live on this list with no words yet.', [],
+      { words: 'Poached chicken with fragrant rice and a sharp chilli, in a small Katong shop.\n\nVerdict: A reliable lunch.' }],
     ['newly_opened', 'add', 'Second Helping', 'Joo Chiat', 'Restaurant', null, googlePlace(32, 'Second Helping', 'Joo Chiat Demo Road', 'Restaurant', 4.7, 96, 2),
       'Opened three weeks ago in a Joo Chiat shophouse. A short menu of home-style plates, and early reviews agree on the claypot rice.',
       ['https://www.example.com/new-openings', 'https://eats.example.com/second-helping-first-look'],
@@ -1674,6 +1681,51 @@ async function draftSuggested(s, list) {
   return { already, lost };
 }
 
+// A suggestion with words for a place that is already live on its list is
+// a rewrite (Arnold, 2027-01-02: the older places needed new words too).
+// Pressing Update replaces the pick's words, and its Google photos and
+// opening date when the suggestion carries them. Like typing in the words
+// box, this is live at once: it does not wait for Publish.
+const isRewrite = (s, list) =>
+  s.action !== 'remove' && Boolean(String(s.words ?? '').trim()) && Boolean(s.restaurant_id && pickOf(list.key, s.restaurant_id)?.live);
+
+async function rewriteSuggested(s, list) {
+  const id = s.restaurant_id;
+  await api.setPickWords(list.key, id, String(s.words).trim());
+  const photos = Array.isArray(s.google_photos) ? s.google_photos : [];
+  if (photos.length) await api.setPickGooglePhotos(list.key, id, photos);
+  if (list.key === 'newly_opened' && s.opened_on) await api.setPickOpened(list.key, id, s.opened_on);
+  // Last, so one that fails part way stays waiting and can be pressed again.
+  await api.decideSuggestion(s.id, 'added');
+}
+
+function rewriteOne(s, list) {
+  return change(() => rewriteSuggested(s, list), `${s.name}: new words are live`);
+}
+
+function rewriteAll(rows, list) {
+  let said = '';
+  let bad = false;
+  return change(async () => {
+    let done = 0;
+    const missed = [];
+    for (const s of rows) {
+      toast(`Updating ${done + missed.length + 1} of ${rows.length} on ${list.label}`);
+      try {
+        await rewriteSuggested(s, list);
+        done += 1;
+      } catch {
+        missed.push(s.name);
+      }
+    }
+    said = `${plural(done, 'place')} updated on ${list.label}`;
+    if (missed.length) said += `. Not updated: ${missed.join(', ')}. Press again to retry`;
+    bad = missed.length > 0;
+  }).then(() => {
+    if (said) toast(said, bad);
+  });
+}
+
 function addSuggested(s, list) {
   let said = '';
   return change(async () => {
@@ -1729,8 +1781,9 @@ function takeOffSuggested(s, list) {
 
 function suggestionRow(s, list) {
   const remove = s.action === 'remove';
+  const rewrite = isRewrite(s, list);
   // A skipped one sits apart from its list's heading, so it names the list itself.
-  const meta = [s.status === 'skipped' ? list.label : null, remove ? 'Suggested to come off' : null, s.area, s.kind].filter(Boolean).join(' · ');
+  const meta = [s.status === 'skipped' ? list.label : null, remove ? 'Suggested to come off' : rewrite ? 'New words for a live place' : null, s.area, s.kind].filter(Boolean).join(' · ');
   // What a new place will be saved as, so it can be checked before adding.
   const fresh = isNewPlace(s);
   const saveAs = fresh ? suggestedName(s) : null;
@@ -1764,7 +1817,9 @@ function suggestionRow(s, list) {
               button('Keep', 'plain', () => decide('skipped', `Kept on ${list.label}`)),
             ]
           : [
-              button('Add as Draft', 'primary', () => addSuggested(s, list)),
+              rewrite
+                ? button('Update', 'primary', () => rewriteOne(s, list))
+                : button('Add as Draft', 'primary', () => addSuggested(s, list)),
               button('Skip', 'plain', () => decide('skipped', 'Skipped')),
             ]),
     ]),
@@ -1813,7 +1868,7 @@ function suggestedCard() {
       el('div', { class: 'check-top' }, [
         el('div', {}, [
           title(),
-          quiet(off ? 'List refresh is off.' : 'Hand-picked for each list. Adding makes a draft. Nothing goes live until you publish.'),
+          quiet(off ? 'List refresh is off.' : 'Hand-picked for each list. Adding makes a draft, live when you publish. Update changes a live place at once.'),
         ]),
         el('div', { class: 'seg' }, REFRESH_MODES.map(([k, label]) =>
           el('button', {
@@ -1840,7 +1895,18 @@ function suggestedCard() {
           el('h3', { text: list.label }),
           el('p', { text: `${rows.length} suggested · ${has} on the list now` }),
         ]);
-        const adds = rows.filter((s) => s.action !== 'remove');
+        const rewrites = rows.filter((s) => isRewrite(s, list));
+        const adds = rows.filter((s) => s.action !== 'remove' && !isRewrite(s, list));
+        if (rewrites.length > 1) {
+          head.append(
+            el('button', {
+              class: 'plain small-btn',
+              type: 'button',
+              text: `Update All ${rewrites.length}`,
+              on: { click: () => rewriteAll(rewrites, list) },
+            }),
+          );
+        }
         if (adds.length > 1) {
           head.append(
             el('button', {
