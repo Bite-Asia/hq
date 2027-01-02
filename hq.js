@@ -11,7 +11,7 @@
 
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0/+esm';
 import Sortable from 'https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/+esm';
-import { SUPABASE_URL, SUPABASE_KEY, LISTS, NEWLY_OPENED_DAYS, TOP25_SHOWN } from './config.js';
+import { SUPABASE_URL, SUPABASE_KEY, LISTS, NEWLY_OPENED_DAYS, NEWLY_OPENED_MONTHS, TOP25_SHOWN } from './config.js';
 import { classify, cuisineLabel, isCuisine, isSubcuisine, VENUE_TYPES } from './tags-cuisines.js';
 import { areaFromAddress, areaLabel } from './tags-areas.js';
 import { initOps } from './ops.js';
@@ -186,6 +186,9 @@ function liveApi() {
       // photos is new in migration 080. Before it is run the same
       // question is asked without it, so the page still opens.
       // google_photos is new in migration 082, asked for the same way.
+      // opened_on is new in migration 124, asked for the same way.
+      const dated = await ask(`${base}, photos, google_photos, opened_on`);
+      if (!dated.error) return dated.data;
       const newest = await ask(`${base}, photos, google_photos`);
       if (!newest.error) return newest.data;
       const first = await ask(`${base}, photos`);
@@ -276,6 +279,11 @@ function liveApi() {
     // in the guide view (migration 080). Each returns what was saved.
     async setPickWords(list, restaurantId, words) {
       return must(await db.rpc('set_editor_pick_words', { p_list: list, p_restaurant: restaurantId, p_note: words }));
+    },
+    // The day a place on Newly Opened opened (migration 124). Its six
+    // months are counted from it. null takes the date off.
+    async setPickOpened(list, restaurantId, day) {
+      return must(await db.rpc('set_editor_pick_opened', { p_list: list, p_restaurant: restaurantId, p_opened: day }));
     },
     async setPickPhotos(list, restaurantId, photos) {
       return must(await db.rpc('set_editor_pick_photos', { p_list: list, p_restaurant: restaurantId, p_photos: photos })) ?? [];
@@ -776,6 +784,13 @@ function demoApi() {
       row.note = clean;
       return clean;
     },
+    async setPickOpened(list, id, day) {
+      await pause();
+      const row = picks.find((p) => p.list === list && p.restaurant_id === id);
+      if (!row) throw new Error('not on the list');
+      row.opened_on = day;
+      return day;
+    },
     async setPickPhotos(list, id, photos) {
       await pause();
       const row = picks.find((p) => p.list === list && p.restaurant_id === id);
@@ -1246,6 +1261,26 @@ function googlePicker(r, list, status) {
   return { button, panel };
 }
 
+// The day a place opened, kept under it on Newly Opened.
+function openedField(r, list) {
+  const input = el('input', {
+    type: 'date',
+    min: '2000-01-01',
+    'aria-label': `Opening date of ${r.restaurant.name}`,
+    on: {
+      change: (evt) => {
+        // A year still being typed (0002) is not a date yet.
+        if (!evt.target.checkValidity()) return;
+        const day = evt.target.value || null;
+        if (day === (r.opened_on ?? null)) return;
+        change(() => api.setPickOpened(list.key, r.restaurant_id, day), day ? 'Opening date saved' : 'Opening date taken off');
+      },
+    },
+  });
+  input.value = r.opened_on ?? '';
+  return el('label', { class: 'row-opened' }, ['Opened on', input]);
+}
+
 function wordsBlock(r, list) {
   const name = r.restaurant.name;
   const status = el('span', { class: 'words-status' });
@@ -1299,6 +1334,9 @@ function wordsBlock(r, list) {
   box.addEventListener('focus', fit);
   requestAnimationFrame(fit);
 
+  // opened_on is missing from the row until migration 124 has been run.
+  const opened = list.key === 'newly_opened' && (DEMO || 'opened_on' in r) ? openedField(r, list) : null;
+
   const photos = r.photos ?? [];
   // Google's photos are only shown where Bite has none of its own, so
   // that is the only time there is anything to pick.
@@ -1317,6 +1355,7 @@ function wordsBlock(r, list) {
     },
   });
   return el('div', { class: 'row-words' }, [
+    opened,
     box,
     el('div', { class: 'words-foot' }, [
       ...photos.map((u, i) =>
@@ -1376,8 +1415,8 @@ function renderLists() {
           items.push(el('li', { class: 'cut', text: `The app shows the first ${TOP25_SHOWN}. These are waiting below the line.` }));
         }
         let note = placeMeta(r.restaurant);
-        if (list.key === 'newly_opened' && r.live && r.published_at) {
-          const left = NEWLY_OPENED_DAYS - Math.floor((Date.now() - new Date(r.published_at).getTime()) / DAY);
+        if (list.key === 'newly_opened' && (r.opened_on || (r.live && r.published_at))) {
+          const left = Math.ceil((newUntil(r) - Date.now()) / DAY);
           note = `${left > 0 ? `${left} day${left === 1 ? '' : 's'} left` : 'No longer shown'}${note ? ` · ${note}` : ''}`;
         }
         const numbers = statsLine(statsById.get(r.restaurant_id));
@@ -2092,18 +2131,32 @@ async function checkClosed(force) {
 
 const PAGES = {
   top25: { title: 'Top 25 on Bite', blurb: 'Chosen by Bite. The places worth your time right now.', plate: '#43301E', on: '#B5D334' },
-  newly_opened: { title: 'Newly opened', blurb: 'Opened in the last month. Added by Bite as they appear.', plate: '#EDF4D4', on: '#55700B', empty: 'Bite is still out scouting the new openings. Check back soon.' },
+  newly_opened: { title: 'Newly Opened', blurb: 'Opened in the last six months. Added by Bite as they appear.', plate: '#EDF4D4', on: '#55700B', empty: 'Bite is still out scouting the new openings. Check back soon.' },
   sweet: { title: 'Sweet Tooth', blurb: 'Desserts, bakes, and anything sweet. Picked by Bite.', plate: '#55700B', on: '#EDF4D4', empty: 'Bite is still picking the sweet spots. Check back soon.' },
   brews: { title: 'Coffee & Matcha', blurb: 'Worth it for the cup. Good coffee, good matcha, picked by Bite.', plate: '#EFEBE4', on: '#43301E', empty: 'Bite is still tasting its way round. Check back soon.' },
+  trending: { title: 'Trending', blurb: 'Where to go right now.', plate: '#B5D334', on: '#43301E' },
+  gems: { title: 'Hidden Gems', blurb: 'Loved by a few, unknown to the rest. Get there before the queue does.', plate: '#FFFFFF', on: '#43301E' },
+  supper: { title: 'Late Night Supper Spots', blurb: 'For when dinner was hours ago. Open to midnight or later, picked by Bite.', plate: '#2B1E13', on: '#EDF4D4', empty: 'Bite is still out past midnight. Check back soon.' },
+  pets: { title: 'Pet Friendly', blurb: 'Good food, and room for the one on the leash. Picked by Bite.', plate: '#C6C98F', on: '#43301E', empty: 'Bite is still sniffing these out. Check back soon.' },
 };
 
 let previewOf = null; // { list, mode: 'after' | 'now' }
+
+// When a place stops being newly opened, in milliseconds: six months
+// after it opened (midnight in Singapore), or 31 days after it went live
+// when there is no opening date. The app's rule is lib/editorLists.ts.
+function newUntil(r) {
+  const [y, m, d] = String(r.opened_on ?? '').split('-').map(Number);
+  if (!y || !m || !d) return new Date(r.published_at ?? r.created_at).getTime() + NEWLY_OPENED_DAYS * DAY;
+  const lastDay = new Date(Date.UTC(y, m + NEWLY_OPENED_MONTHS, 0)).getUTCDate();
+  return Date.UTC(y, m - 1 + NEWLY_OPENED_MONTHS, Math.min(d, lastDay)) - 8 * 3600000;
+}
 
 // The rows a person would see: after the next publish, or right now.
 function previewRows(list, mode) {
   let rows = rowsOf(list.key).filter((r) => (mode === 'after' ? r.pending !== 'remove' : r.live));
   if (list.key === 'newly_opened') {
-    rows = rows.filter((r) => !r.live || !r.published_at || Date.now() - new Date(r.published_at).getTime() < NEWLY_OPENED_DAYS * DAY);
+    rows = rows.filter((r) => (r.pending === 'add' && !r.opened_on) || Date.now() < newUntil(r));
   }
   return list.key === 'top25' ? rows.slice(0, TOP25_SHOWN) : rows;
 }

@@ -31,10 +31,20 @@ export const LISTS = [
   {
     "key": "gems",
     "label": "Hidden Gems"
+  },
+  {
+    "key": "supper",
+    "label": "Late Night Supper"
+  },
+  {
+    "key": "pets",
+    "label": "Pet Friendly"
   }
 ];
 
-// A place drops off Newly opened this many days after it went live.
+// A place drops off Newly opened this many months after it opened, or,
+// with no opening date, this many days after it went live.
+export const NEWLY_OPENED_MONTHS = 6;
 export const NEWLY_OPENED_DAYS = 31;
 
 // The app shows the first 25 of Top 25.
