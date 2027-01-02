@@ -37,7 +37,9 @@ made-up places and saves nothing.
   what the place is: its cuisine, style and venue type show on the row
   as Tags, with the everyday name when Google spells it another way,
   and a place new to Bite is saved with them. A place Bite already
-  has keeps its own name and tags.
+  has keeps its own name and tags. A suggestion also brings its
+  words, the Google photos picked for it and, on Newly Opened, its
+  opening date. Add All as Drafts does a whole list in one press.
 - **What Bite is saying.** Most visited, top rated, most saved and
   rising places, from everyone on Bite. Totals only, never who.
 

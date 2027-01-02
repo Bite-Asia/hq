@@ -515,7 +515,7 @@ function demoApi() {
     ['newly_opened', 'add', 'Second Helping', 'Joo Chiat', 'Restaurant', null, googlePlace(32, 'Second Helping', 'Joo Chiat Demo Road', 'Restaurant', 4.7, 96, 2),
       'Opened three weeks ago in a Joo Chiat shophouse. A short menu of home-style plates, and early reviews agree on the claypot rice.',
       ['https://www.example.com/new-openings', 'https://eats.example.com/second-helping-first-look'],
-      { cuisine: 'Local', subcuisine: 'Zi Char', venue_type: 'Casual', words: 'Home-style plates in a Joo Chiat shophouse, with a short menu. The claypot rice is the dish early reviews single out.' }],
+      { cuisine: 'Local', subcuisine: 'Zi Char', venue_type: 'Casual', words: 'Home-style plates in a Joo Chiat shophouse, with a short menu. The claypot rice is the dish early reviews single out.', google_photos: ['demo-photo-g-32-2', 'demo-photo-g-32-0'], opened_on: '2026-12-10' }],
     ['top25', 'add', '美味肉脞面 MEI WEI MINCED PORK NOODLE', 'Bedok', 'Restaurant', null, googlePlace(36, '美味肉脞面 MEI WEI MINCED PORK NOODLE', 'Bedok Demo Road', 'Restaurant', 3.8, 120, 1),
       'Mei Wei Minced Pork Noodle. A hawker stall two guides single out for its dry minced pork noodles. Google: 3.8 from 120 reviews.',
       ['https://www.example.com/guides/hawker-noodles', 'https://food.example.com/reviews/mei-wei'],
@@ -531,7 +531,7 @@ function demoApi() {
       ['https://example.com/matcha-bars']],
   ].map(([list, action, name, area, kind, have, place, why, sources, tags = {}], i) => ({
     id: `pick-${i + 1}`, created_at: ago(3), round: thisRound, list, action, name, area, kind, why, sources,
-    cuisine: null, subcuisine: null, venue_type: null, display_name: null, ...tags,
+    cuisine: null, subcuisine: null, venue_type: null, display_name: null, google_photos: [], opened_on: null, ...tags,
     restaurant_id: have ? `demo-${have}` : null, place,
     status: name === 'Kettle & Whisk' ? 'skipped' : 'waiting', decided_at: name === 'Kettle & Whisk' ? ago(1) : null,
   }));
@@ -1646,34 +1646,71 @@ const isNewPlace = (s) => s.action !== 'remove' && !s.restaurant_id && Boolean(s
 
 // Puts a suggested place on its list as a draft, then marks the
 // suggestion done. A place Bite does not have yet is saved first, under
-// the name and tags the suggestion carries.
+// the name and tags the suggestion carries. Gives back what is missing:
+// an empty list when everything the suggestion carries was saved.
+async function draftSuggested(s, list) {
+  let id = s.restaurant_id ?? null;
+  if (!id) {
+    if (!s.place?.place_id) throw new Error('This suggestion has no place to add.');
+    id = await api.saveGooglePlace(s.place, { name: suggestedName(s), tags: suggestedTags(s) });
+  }
+  if (!id) throw new Error('The place could not be saved.');
+  const already = isOn(list.key, id);
+  if (!already) await api.setPick(list.key, id, true);
+  // What the suggestion carries for the app goes on the pick with it:
+  // its words (migration 081), the Google photos picked for it and its
+  // opening date (125). A pick that already has its own keeps them. On a
+  // draft they are hidden with the draft, and can be changed under the
+  // place before Publish.
+  const pick = already ? pickOf(list.key, id) : null;
+  const lost = [];
+  const put = (what, work) => work.catch(() => lost.push(what));
+  const words = String(s.words ?? '').trim();
+  if (words && !pick?.note) await put('words', api.setPickWords(list.key, id, words));
+  const photos = Array.isArray(s.google_photos) ? s.google_photos : [];
+  if (photos.length && !pick?.google_photos?.length) await put('photos', api.setPickGooglePhotos(list.key, id, photos));
+  if (list.key === 'newly_opened' && s.opened_on && !pick?.opened_on) await put('opening date', api.setPickOpened(list.key, id, s.opened_on));
+  await api.decideSuggestion(s.id, 'added');
+  return { already, lost };
+}
+
 function addSuggested(s, list) {
   let said = '';
   return change(async () => {
-    let id = s.restaurant_id ?? null;
-    if (!id) {
-      if (!s.place?.place_id) throw new Error('This suggestion has no place to add.');
-      id = await api.saveGooglePlace(s.place, { name: suggestedName(s), tags: suggestedTags(s) });
-    }
-    if (!id) throw new Error('The place could not be saved.');
-    const already = isOn(list.key, id);
-    if (!already) await api.setPick(list.key, id, true);
-    // The words the monthly task wrote for the app (migration 081) go on
-    // the pick with it, unless the place is already on the list with
-    // words of its own. On a draft they are hidden with the draft, and
-    // they can be changed under the place before Publish.
-    const words = String(s.words ?? '').trim();
-    let wordsLost = false;
-    if (words && !pickOf(list.key, id)?.note) {
-      await api.setPickWords(list.key, id, words).catch(() => {
-        wordsLost = true;
-      });
-    }
-    await api.decideSuggestion(s.id, 'added');
+    const { already, lost } = await draftSuggested(s, list);
     said = already ? `Already on ${list.label}` : `Added to ${list.label} as a draft`;
-    if (wordsLost) said += '. Its words were not saved: type them under the place';
+    if (lost.length) said += `. Not saved: ${lost.join(', ')}. Add that under the place`;
   }).then(() => {
     if (said) toast(said);
+  });
+}
+
+// Every place waiting for one list, added as a draft in one go. One that
+// fails stays in the suggestions, so pressing again tries only those.
+function addAllSuggested(rows, list) {
+  let said = '';
+  let bad = false;
+  return change(async () => {
+    let added = 0;
+    const missed = [];
+    const partly = [];
+    for (const s of rows) {
+      const name = suggestedName(s) ?? s.name;
+      toast(`Adding ${added + missed.length + 1} of ${rows.length} to ${list.label}`);
+      try {
+        const { lost } = await draftSuggested(s, list);
+        added += 1;
+        if (lost.length) partly.push(`${name} (${lost.join(', ')})`);
+      } catch {
+        missed.push(name);
+      }
+    }
+    said = `${plural(added, 'place')} added to ${list.label} as ${added === 1 ? 'a draft' : 'drafts'}`;
+    if (partly.length) said += `. Not fully saved: ${partly.join(', ')}`;
+    if (missed.length) said += `. Not added: ${missed.join(', ')}. Press again to retry`;
+    bad = partly.length + missed.length > 0;
+  }).then(() => {
+    if (said) toast(said, bad);
   });
 }
 
@@ -1715,6 +1752,8 @@ function suggestionRow(s, list) {
         tagLine ? el('span', { class: 'suggest-tags', text: `Tags: ${tagLine}` }) : null,
         s.why ? el('p', { class: 'suggest-why', text: String(s.why) }) : null,
         !remove && s.words ? el('p', { class: 'suggest-words', text: `In the app: ${String(s.words)}` }) : null,
+        !remove && s.google_photos?.length ? el('p', { class: 'suggest-tags', text: `Google photos picked: ${s.google_photos.length}` }) : null,
+        !remove && s.opened_on ? el('p', { class: 'suggest-tags', text: `Opened on ${new Date(`${s.opened_on}T12:00:00`).toLocaleDateString('en-SG', { day: 'numeric', month: 'long', year: 'numeric' })}` }) : null,
         links.length ? el('div', { class: 'result-links' }, links) : null,
       ]),
       el('div', { class: 'bug-acts' }, s.status === 'skipped'
@@ -1801,6 +1840,17 @@ function suggestedCard() {
           el('h3', { text: list.label }),
           el('p', { text: `${rows.length} suggested · ${has} on the list now` }),
         ]);
+        const adds = rows.filter((s) => s.action !== 'remove');
+        if (adds.length > 1) {
+          head.append(
+            el('button', {
+              class: 'icon',
+              type: 'button',
+              text: `Add All ${adds.length} as Drafts`,
+              on: { click: () => addAllSuggested(adds, list) },
+            }),
+          );
+        }
         if (page) {
           head.style.background = page.plate;
           head.style.color = page.on;
