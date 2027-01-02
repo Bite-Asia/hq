@@ -1844,7 +1844,7 @@ function suggestedCard() {
         if (adds.length > 1) {
           head.append(
             el('button', {
-              class: 'icon',
+              class: 'plain small-btn',
               type: 'button',
               text: `Add All ${adds.length} as Drafts`,
               on: { click: () => addAllSuggested(adds, list) },
